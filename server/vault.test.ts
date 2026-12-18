@@ -383,3 +383,44 @@ test('an old request approved after 200 newer ones stays live, and can be ended'
   ask('t-new');
   assert.equal(v.getGrant(old.id), undefined);
 });
+
+test('vaultRoute accepts payloads over 16 KB (up to BODY_LIMIT) and rejects >1 MB with 413', async () => {
+  const { createECDH } = await import('node:crypto');
+  const sl = await import('./sitelogins.ts');
+  const sealed = await import('./sealed.ts');
+  const phone = createECDH('prime256v1');
+  phone.generateKeys();
+  const pub = phone.getPublicKey().toString('base64');
+  sl.setPhoneKey('', pub, undefined, true);
+  sl.setPhoneToken('', { name: 'Big Vault', account: 'my.1password.eu', sealed: sealed.seal(pub, 'ops_token', sealed.aadFor('keep', '', 'big-vault')) });
+
+  // 250 login index entries (~25 KB JSON): well over the old 16 KB cap, well within 1 MB.
+  const index = Array.from({ length: 250 }, (_, i) => ({
+    id: `item${String(i).padStart(16, '0')}`,
+    title: `Service Account Entry #${i}`,
+    hosts: [`app-${i}.example.com`],
+    user: `user-${i}@example.com`,
+  }));
+  const payload = { vault: 'big-vault', title: 'Big Vault', index, cards: [] };
+  assert.ok(Buffer.byteLength(JSON.stringify(payload), 'utf8') > 20 * 1024);
+
+  const ok = await phonePost(['api', 'vault', 'logins', 'list'], payload);
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(sl.vaultsOf('').find((x) => x.slug === 'big-vault')?.index?.length, 250);
+
+  // Over BODY_LIMIT (1 MB) streamed without Content-Length is rejected with 413.
+  const huge = await new Promise<{ status: number; json: Record<string, unknown> }>((resolve) => {
+    const srv = http.createServer((req, r) => void vaultRoute({ person: null, actor: { kind: 'system' } }, req, r, 'POST', ['api', 'vault', 'logins', 'list']));
+    srv.listen(0, '127.0.0.1', () => {
+      const port = (srv.address() as { port: number }).port;
+      const req = http.request({ port, method: 'POST', host: '127.0.0.1', headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' } }, (r) => {
+        let b = '';
+        r.on('data', (c) => (b += c));
+        r.on('end', () => (srv.close(), resolve({ status: r.statusCode ?? 0, json: JSON.parse(b || '{}') })));
+      });
+      req.end(JSON.stringify({ vault: 'big-vault', pad: 'x'.repeat(1024 * 1024 + 1024) }));
+    });
+  });
+  assert.equal(huge.status, 413);
+  assert.equal(huge.json.error, 'Too large');
+});

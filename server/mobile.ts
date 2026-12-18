@@ -630,16 +630,29 @@ export function allowed(method: string, parts: string[]): boolean {
   return false;
 }
 
-function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+class TooLargeError extends Error {
+  constructor() {
+    super('Too large');
+  }
+}
+
+function readJson(req: http.IncomingMessage, limit = 16 * 1024): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let overflow = false;
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => {
+      if (overflow) return;
       size += c.length;
-      if (size > 16 * 1024) return reject(new Error('Too large'));
+      if (size > limit) {
+        overflow = true;
+        chunks.length = 0;
+        return reject(new TooLargeError());
+      }
       chunks.push(c);
     });
     req.on('end', () => {
+      if (overflow) return;
       try {
         const v = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
         resolve(v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
@@ -692,7 +705,7 @@ export async function vaultRoute(ctx: Ctx, req: http.IncomingMessage, res: http.
     // Dreamshift's own vaults (pwstore.ts): the phone reads them itself (its keep copy of each vault's key, Face ID).
     if (parts.length === 3 && parts[2] === 'passwords' && method === 'GET') return json(res, 200, { person, vaults: phoneVaultsOf(person) });
     if (method !== 'POST') return json(res, 404, { error: 'Not found' });
-    const body = await readJson(req);
+    const body = await readJson(req, BODY_LIMIT);
     // Changes from the phone: the secret fields come sealed to the vault's key; a lower level needs the vault's key,
     // which only the phone can open (its keep copy), handed over for this one change.
     if (parts[2] === 'passwords' && parts.length === 4) {
@@ -852,7 +865,7 @@ export async function vaultRoute(ctx: Ctx, req: http.IncomingMessage, res: http.
     }
     return json(res, 404, { error: 'Not found' });
   } catch (e) {
-    return json(res, 400, { error: (e as Error).message });
+    return json(res, e instanceof TooLargeError ? 413 : 400, { error: (e as Error).message });
   }
 }
 

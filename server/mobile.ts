@@ -865,7 +865,13 @@ export async function vaultRoute(ctx: Ctx, req: http.IncomingMessage, res: http.
     }
     return json(res, 404, { error: 'Not found' });
   } catch (e) {
-    return json(res, e instanceof TooLargeError ? 413 : 400, { error: (e as Error).message });
+    if (e instanceof TooLargeError) {
+      // The rest of a chunked body may still be coming: answer, then close the socket instead of reading it all.
+      res.shouldKeepAlive = false;
+      res.once('finish', () => req.destroy());
+      return json(res, 413, { error: e.message });
+    }
+    return json(res, 400, { error: (e as Error).message });
   }
 }
 

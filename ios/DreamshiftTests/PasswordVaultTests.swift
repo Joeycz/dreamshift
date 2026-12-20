@@ -211,4 +211,55 @@ final class PasswordVaultTests: XCTestCase {
         XCTAssertEqual(session.value(vault, item, "notes"), "")
         XCTAssertEqual(session.value(vault, item, "card"), newCard.json())
     }
+
+    func testVaultTokenTrimsWhitespaceAndPadsLeadingZeroBytes() throws {
+        func b64url(_ data: Data) -> String {
+            data.base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+        }
+        func makeToken(person: String, slug: String, rawKey: Data) throws -> String {
+            let payload = try JSONSerialization.data(withJSONObject: ["p": person, "v": slug, "k": b64url(rawKey)])
+            return "tdv_" + b64url(payload)
+        }
+
+        let person = "alice"
+        // 31-byte and 28-byte big-endian scalars (1 and 4 stripped leading zero bytes), matching pwstore.ts / ConnMint.
+        for leadingZeros in [1, 4] {
+            let full32 = Data(repeating: 0, count: leadingZeros) + Data(repeating: 0x42, count: 32 - leadingZeros)
+            let expected = try P256.KeyAgreement.PrivateKey(rawRepresentation: full32)
+            let pub = expected.publicKey.x963Representation.base64EncodedString()
+            let vault = PwVault(slug: "personal", name: "Personal", level: "approval", publicKey: pub, keep: nil, from: nil, items: [])
+
+            let shortRaw = full32.dropFirst(leadingZeros)
+            let token = try makeToken(person: person, slug: vault.slug, rawKey: Data(shortRaw))
+            let parsed = try PwCrypto.key(fromToken: "  \n\(token)\r\n ", person: person, vault: vault)
+            XCTAssertEqual(parsed.rawRepresentation, full32)
+
+            let sealed = try PwCrypto.seal("padded-secret", vault: vault, person: person, item: "i1", field: "password")
+            XCTAssertEqual(try PwCrypto.open(sealed, key: parsed, person: person, vault: vault.slug, item: "i1", field: "password"), "padded-secret")
+        }
+
+        // Keys shorter than 28 bytes or longer than 32 bytes are still rejected as badToken.
+        let dummy = P256.KeyAgreement.PrivateKey()
+        let dummyVault = PwVault(
+            slug: "personal",
+            name: "Personal",
+            level: "approval",
+            publicKey: dummy.publicKey.x963Representation.base64EncodedString(),
+            keep: nil,
+            from: nil,
+            items: []
+        )
+        for badLength in [27, 33] {
+            let badToken = try makeToken(person: person, slug: dummyVault.slug, rawKey: Data(repeating: 0x42, count: badLength))
+            XCTAssertThrowsError(try PwCrypto.key(fromToken: badToken, person: person, vault: dummyVault)) { error in
+                guard case .badToken = error as? PwCrypto.Failure else {
+                    XCTFail("Expected PwCrypto.Failure.badToken for \(badLength)-byte key, got \(error)")
+                    return
+                }
+            }
+        }
+    }
 }

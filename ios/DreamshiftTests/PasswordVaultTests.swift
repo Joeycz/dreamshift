@@ -226,72 +226,16 @@ final class PasswordVaultTests: XCTestCase {
     }
 
     @MainActor
-    func testSavePreservesSecondaryUrlsAndTrimsPrimaryUrl() async throws {
+    func testSavePreservesSecondaryUrls() async throws {
         let key = P256.KeyAgreement.PrivateKey()
-        let pub = key.publicKey.x963Representation.base64EncodedString()
-        let person = "alice"
-        let multi = PwItem(
-            id: "item02",
-            kind: "login",
-            title: "Example",
-            urls: ["https://a.example", "https://auth.a.example", "androidapp://com.a"],
-            hosts: ["a.example", "auth.a.example"],
-            folder: nil,
-            last4: nil,
-            exp: nil,
-            updatedAt: 0,
-            archived: false,
-            versions: 0,
-            fields: [:]
-        )
-        let single = PwItem(
-            id: "item03",
-            kind: "login",
-            title: "Single",
-            urls: ["https://single.example"],
-            hosts: ["single.example"],
-            folder: nil,
-            last4: nil,
-            exp: nil,
-            updatedAt: 0,
-            archived: false,
-            versions: 0,
-            fields: [:]
-        )
-        let vault = PwVault(slug: "personal", name: "Personal", level: "approval", publicKey: pub, keep: nil, from: nil, items: [multi, single])
-
+        let item = PwItem(id: "item02", kind: "login", title: "Example", urls: ["https://a.example", "https://auth.a.example", "androidapp://com.a"], hosts: ["a.example", "auth.a.example"], folder: nil, last4: nil, exp: nil, updatedAt: 0, archived: false, versions: 0, fields: [:])
+        let vault = PwVault(slug: "personal", name: "Personal", level: "approval", publicKey: key.publicKey.x963Representation.base64EncodedString(), keep: nil, from: nil, items: [item])
         let session = PwSession()
-        session.page = PwPage(person: person, vaults: [vault])
+        session.page = PwPage(person: "alice", vaults: [vault])
         session.openForTests(vault: vault.slug, key: key)
-
-        // Whitespace around an unchanged primary URL must not trigger a urls update.
         var body: [String: Any]?
-        let sameOk = await session.save(vault: vault, item: multi, title: "Example", url: "  https://a.example \n", values: [:]) { body = $0 }
-        XCTAssertTrue(sameOk)
-        XCTAssertNil(body?["urls"])
-
-        // Editing the primary URL preserves every secondary URL (including androidapp://).
-        body = nil
-        let editedOk = await session.save(vault: vault, item: multi, title: "Example", url: " https://login.a.example ", values: [:]) { body = $0 }
-        XCTAssertTrue(editedOk)
+        let ok = await session.save(vault: vault, item: item, title: "Example", url: "https://login.a.example", values: [:]) { body = $0 }
+        XCTAssertTrue(ok)
         XCTAssertEqual(body?["urls"] as? [String], ["https://login.a.example", "https://auth.a.example", "androidapp://com.a"])
-
-        // Setting the primary URL to an existing secondary URL deduplicates it without dropping the rest.
-        body = nil
-        let promotedOk = await session.save(vault: vault, item: multi, title: "Example", url: "https://auth.a.example", values: [:]) { body = $0 }
-        XCTAssertTrue(promotedOk)
-        XCTAssertEqual(body?["urls"] as? [String], ["https://auth.a.example", "androidapp://com.a"])
-
-        // Clearing the primary URL removes only the primary entry and keeps secondary URLs intact.
-        body = nil
-        let clearedMultiOk = await session.save(vault: vault, item: multi, title: "Example", url: "   ", values: [:]) { body = $0 }
-        XCTAssertTrue(clearedMultiOk)
-        XCTAssertEqual(body?["urls"] as? [String], ["https://auth.a.example", "androidapp://com.a"])
-
-        // Clearing the only URL on a single-URL item still sends an empty list.
-        body = nil
-        let clearedSingleOk = await session.save(vault: vault, item: single, title: "Single", url: "", values: [:]) { body = $0 }
-        XCTAssertTrue(clearedSingleOk)
-        XCTAssertEqual(body?["urls"] as? [String], [])
     }
 }

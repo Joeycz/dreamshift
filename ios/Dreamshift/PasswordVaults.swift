@@ -163,9 +163,13 @@ import SwiftUI
                 if let e = card.listExp { body["exp"] = e }
                 nextPlain["\(v.slug)/\(id)/card"] = json
             }
-            body["title"] = PwCardValue.title(kind: k, title: title, url: url, username: values["username"] ?? "", card: card, notes: values["notes"] ?? "")
+            let trimmedUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            body["title"] = PwCardValue.title(kind: k, title: title, url: trimmedUrl, username: values["username"] ?? "", card: card, notes: values["notes"] ?? "")
             // A passkey keeps its site (the relying party).
-            if k != "passkey", item?.urls.first ?? "" != url { body["urls"] = url.isEmpty ? [] : [url] }
+            if k != "passkey", (item?.urls.first ?? "") != trimmedUrl {
+                let rest = (item?.urls ?? []).dropFirst().filter { $0 != trimmedUrl }
+                body["urls"] = trimmedUrl.isEmpty ? Array(rest) : [trimmedUrl] + rest
+            }
             if item == nil { body["kind"] = kind }
             if let f = folder?.trimmingCharacters(in: .whitespaces), f != (item?.folder ?? "") { body["folder"] = f }
             try await send(body)

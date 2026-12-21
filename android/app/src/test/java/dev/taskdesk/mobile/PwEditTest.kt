@@ -36,6 +36,26 @@ class PwEditTest {
         assertEquals(emptyMap<String, Any?>(), moved["fields"])
     }
 
+    @Test fun editPreservesSecondaryUrls() {
+        val item = PwItem(
+            id = "id1",
+            title = "Example",
+            urls = listOf("https://a.example", "https://auth.a.example", "androidapp://com.a"),
+        )
+        // Whitespace around an unchanged primary URL must not send urls.
+        val same = PwEdit.body("v1", "id1", item, "Example", "  https://a.example  ", emptyMap(), emptyMap(), seal)
+        assertFalse(same.containsKey("urls"))
+        // Editing the primary URL keeps every secondary URL (including androidapp://).
+        val edited = PwEdit.body("v1", "id1", item, "Example", " https://login.a.example ", emptyMap(), emptyMap(), seal)
+        assertEquals(listOf("https://login.a.example", "https://auth.a.example", "androidapp://com.a"), edited["urls"])
+        // Promoting an existing secondary URL deduplicates it while keeping the rest.
+        val promoted = PwEdit.body("v1", "id1", item, "Example", "https://auth.a.example", emptyMap(), emptyMap(), seal)
+        assertEquals(listOf("https://auth.a.example", "androidapp://com.a"), promoted["urls"])
+        // Clearing the primary URL removes only the primary entry and preserves secondary URLs.
+        val cleared = PwEdit.body("v1", "id1", item, "Example", "   ", emptyMap(), emptyMap(), seal)
+        assertEquals(listOf("https://auth.a.example", "androidapp://com.a"), cleared["urls"])
+    }
+
     @Test fun generate() {
         repeat(200) {
             val s = PwEdit.generate()

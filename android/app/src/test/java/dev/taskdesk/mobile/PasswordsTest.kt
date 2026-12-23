@@ -1,5 +1,7 @@
 package dev.taskdesk.mobile
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.text.InputType
 import dev.taskdesk.mobile.api.json
 import dev.taskdesk.mobile.autofill.Fields
@@ -9,8 +11,10 @@ import dev.taskdesk.mobile.vault.PwCard
 import dev.taskdesk.mobile.vault.PwCode
 import dev.taskdesk.mobile.vault.PwVault
 import dev.taskdesk.mobile.vault.PwItem
+import dev.taskdesk.mobile.vault.PwItems
 import dev.taskdesk.mobile.vault.PwPage
 import dev.taskdesk.mobile.vault.PwPageVault
+import dev.taskdesk.mobile.vault.PwVaultHead
 import dev.taskdesk.mobile.vault.Passwords
 import dev.taskdesk.mobile.ui.counts
 import dev.taskdesk.mobile.vault.PwKeys
@@ -27,6 +31,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.math.BigInteger
+import java.nio.file.Files
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.interfaces.ECPublicKey
@@ -281,6 +286,35 @@ class PasswordsTest {
         assertFalse(Fields.worthOffering(user = true, password = false, otp = false, strongUser = false))
         assertTrue(Fields.worthOffering(user = true, password = false, otp = false, strongUser = true))
         assertTrue(Fields.worthOffering(user = false, password = true, otp = false, strongUser = false))
+    }
+
+    @Test
+    fun forgetClearsCachedUsersAndReloads() {
+        val root = Files.createTempDirectory("pw-forget").toFile()
+        val ctx = object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = root
+        }
+        val probe = mapOf("v" to PwItems(PwVaultHead("v", "V"), listOf(PwItem(id = "i1"))))
+        try {
+            val dir = File(root, "passwords").apply { mkdirs() }
+            File(dir, "vaults.json").writeText("""{"list":{"available":true,"person":"p"},"users":{"v/i1":"alice@example.com"}}""")
+            Passwords.reset()
+            Passwords.load(ctx)
+            assertEquals("alice@example.com", Passwords.withUsers(probe).getValue("v").items.single().user)
+
+            Passwords.forget(ctx)
+            assertFalse(dir.exists())
+            assertEquals(null, Passwords.withUsers(probe).getValue("v").items.single().user)
+
+            dir.mkdirs()
+            File(dir, "vaults.json").writeText("""{"list":{"available":true,"person":"p2"},"users":{"v/i1":"bob@example.com"}}""")
+            Passwords.load(ctx)
+            assertEquals("bob@example.com", Passwords.withUsers(probe).getValue("v").items.single().user)
+        } finally {
+            Passwords.reset()
+            root.deleteRecursively()
+        }
     }
 
     /** RFC 4648 base32 (the RFC 6238 test key is the ASCII digits, made here instead of a fixed string). */

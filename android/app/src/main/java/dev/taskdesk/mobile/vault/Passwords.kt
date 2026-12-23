@@ -560,10 +560,7 @@ object Passwords {
 
     /** Unpair: the copy and the keys go. */
     fun forget(ctx: Context) {
-        lock()
-        list.value = null
-        items.value = emptyMap()
-        archive.value = emptyMap()
+        reset()
         runCatching { File(ctx.noBackupFilesDir, "passwords").deleteRecursively() }
     }
 

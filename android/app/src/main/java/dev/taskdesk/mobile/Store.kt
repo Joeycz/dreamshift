@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -581,18 +582,22 @@ class Store(app: Application) : AndroidViewModel(app) {
             disconnectAll(p, tellServer = tellServer)
             return true
         }
-        if (id == currentServer.value) {
-            val nextId = r.current ?: return false
-            val next = switchable(nextId) ?: return false
+        val wasCurrent = id == currentServer.value
+        val nextId = if (wasCurrent) r.current ?: return false else null
+        val next = if (nextId != null) switchable(nextId) ?: return false else null
+        // Start push cleanup before switching so MeshNode keeps the removed server's live node open for removePush.
+        val cleanup = p?.let { removed ->
+            viewModelScope.launch {
+                cleanupLastPairing(removed, tellServer, { withTimeoutOrNull(5_000L) { Push.stop(ctx, it) }; Unit }, { MeshNode.forget(it) })
+            }
+        }
+        val removedMesh = if (wasCurrent && tellServer) p?.mesh else null
+        if (removedMesh != null && cleanup != null) MeshNode.holdForFarewell(removedMesh, cleanup)
+        if (wasCurrent) {
             // Off the list first, so the switch's push registration (Push.register: every saved server) leaves it out.
             SavedServers.remove(ctx, id)
-            moveTo(nextId, next)
+            moveTo(nextId!!, next!!, stopMesh = removedMesh == null)
         } else SavedServers.remove(ctx, id)
-        // Only this server stops pushing; its notifications and its own seal key go.
-        if (p != null) viewModelScope.launch {
-            if (tellServer) Push.stop(ctx, p)
-            p.mesh?.let { m -> MeshNode.forget(m) }
-        }
         Push.clearShown(ctx, id)
         ServerFiles.drop(ctx, id)
         servers.value = SavedServers.list(ctx)

@@ -166,6 +166,16 @@ object MeshNode {
     @Volatile private var startingFor: MeshLink? = null
     private val startLock = Any()
 
+    /** A removal's push unregister still using the running node: switching to another server waits briefly. */
+    @Volatile private var leaving: Pair<MeshLink, Job>? = null
+
+    /** Holds switching away from `link` until `job` finishes (at most 5 s) so `Push.stop` can traverse its live node. */
+    internal fun holdForFarewell(link: MeshLink, job: Job) {
+        val pair = link to job
+        leaving = pair
+        job.invokeOnCompletion { if (leaving === pair) leaving = null }
+    }
+
     /**
      * Starts the node for `link` (with `key` only when pairing) or returns the running one; every caller of a start
      * under way waits for the same one. A node of another server stops first, but while the app is in front only for
@@ -175,6 +185,11 @@ object MeshNode {
      */
     suspend fun ensure(link: MeshLink, key: String?, within: Long? = null, takeOver: Boolean = false): Running {
         running?.takeIf { runningFor == link }?.let { r -> if (!foreground) scheduleIdleStop(); return r }
+        if (!takeOver && key.isNullOrEmpty()) {
+            leaving?.takeIf { it.first != link && runningFor == it.first }?.second?.let { job ->
+                withTimeoutOrNull(minOf(within ?: 5_000L, 5_000L)) { job.join() }
+            }
+        }
         // Only the current server's node starts while the app is in front; a pairing (a join key) is a join.
         if (!mayStart(link, current(), foreground, takeOver || !key.isNullOrEmpty())) {
             ErrorLog.add("Dreamshift network: not started for ${link.control}, another server is open") // i18n-ignore: log line
@@ -350,7 +365,7 @@ object MeshNode {
     /** Tests: forget the last network, the last start-again and the last change. */
     internal fun resetWatchForTest() {
         lastNetwork = null; lastIf = ""; lastGateway = ""; lastRestart = 0L; lastChange = 0L; failingSince = 0L
-        inFlight.set(0); stopWhenIdle = false; foreground = false
+        inFlight.set(0); stopWhenIdle = false; foreground = false; leaving = null
     }
 
     private fun watchNetwork(ctx: Context) {

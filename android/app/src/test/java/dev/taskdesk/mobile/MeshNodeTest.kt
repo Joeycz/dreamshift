@@ -414,4 +414,26 @@ class MeshNodeTest {
             MeshNode.joinProblem("meshclient: joining the mesh: context deadline exceeded"))
         assertNull(MeshNode.joinProblem(null))
     }
+
+    @Test
+    fun farewellHoldsNextServerUntilRemovedNodeFinishes() = runBlocking {
+        MeshNode.ensure(b, "kb")
+        MeshNode.ensure(a, "ka")
+        MeshNode.current = { b }
+        MeshNode.setForeground(true, null)
+        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val farewell = launch {
+            assertNotNull(MeshNode.ensure(a, null))
+            done.await()
+            MeshNode.forget(a)
+        }
+        MeshNode.holdForFarewell(a, farewell)
+        val switching = async { MeshNode.ensure(b, null) }
+        delay(50)
+        assertFalse("next server waits for farewell before stopping the removed node", switching.isCompleted)
+        done.complete(Unit)
+        assertNotNull(withTimeout(2_000) { switching.await() })
+        assertNotNull(MeshNode.secretFor(b))
+        assertFalse(MeshNode.stateDir(dir, a).exists())
+    }
 }

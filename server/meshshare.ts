@@ -441,8 +441,40 @@ export function shareUpstreamError(port: number, err: unknown): { status: number
 /** Response headers that act on a whole origin rather than one page; the same-origin fallback drops them. */
 const ORIGIN_WIDE = ['set-cookie', 'clear-site-data', 'strict-transport-security', 'alt-svc'];
 
+/** Connects to a local server on 127.0.0.1, falling back to ::1 when nothing listens on IPv4 (e.g. Vite on localhost). */
+function connectLoopback(port: number, onConnect: (sock: net.Socket) => void, onError: (err: Error) => void): () => void {
+  let current: net.Socket | null = null;
+  let done = false;
+  const tryHost = (host: '127.0.0.1' | '::1') => {
+    if (done) return;
+    const sock = net.connect({ host, port });
+    current = sock;
+    sock.once('connect', () => {
+      sock.removeAllListeners('error');
+      if (done) return void sock.destroy();
+      done = true;
+      onConnect(sock);
+    });
+    sock.once('error', (err: NodeJS.ErrnoException) => {
+      sock.destroy();
+      if (done) return;
+      if (host === '127.0.0.1' && (err.code === 'ECONNREFUSED' || err.code === 'EHOSTUNREACH' || err.code === 'ENETUNREACH' || err.code === 'EADDRNOTAVAIL')) {
+        tryHost('::1');
+        return;
+      }
+      done = true;
+      onError(err);
+    });
+  };
+  tryHost('127.0.0.1');
+  return () => {
+    done = true;
+    current?.destroy();
+  };
+}
+
 /**
- * Proxies an authenticated HTTP request to `127.0.0.1:<share.port>`.
+ * Proxies an authenticated HTTP request to `127.0.0.1:<share.port>` (or `[::1]:<share.port>` when IPv6-only).
  * - `prefix: false` (default on `<id>.share.*` origins): forwards paths directly at `/`.
  * - `prefix: true` (fallback `/s/<id>/`): rewrites root-relative redirects under `/s/<id>/`.
  * - `sandbox: true` (same-origin fallback on hosts without share subdomains): applies a strict CSP sandbox without
@@ -477,53 +509,7 @@ export function proxyShare(
     }
   }
   const upstreamPath = `${rest.startsWith('/') ? rest : `/${rest}`}${search}`;
-  const up = http.request(
-    {
-      hostname: '127.0.0.1',
-      port: share.port,
-      method: req.method,
-      path: upstreamPath,
-      headers: forwardHeaders(req.headers, share.port, { cookies: !opts.sandbox }),
-      timeout: 30_000,
-    },
-    (upRes) => {
-      const headers: http.OutgoingHttpHeaders = { ...upRes.headers };
-      for (const h of HOP_BY_HOP) delete headers[h];
-      // The fallback answers on Dreamshift's own origin: nothing the shared app sends may act on that whole origin
-      // (its cookies, its stored data and service worker, how browsers reach it), only on the sandboxed page.
-      if (opts.sandbox) for (const h of ORIGIN_WIDE) delete headers[h];
-      else if (headers['set-cookie']) headers['set-cookie'] = upRes.headers['set-cookie']!.map(hostOnlyCookie);
-      // Rewrite root-relative redirects back under /s/<id>/ when serving on the prefixed fallback path.
-      if (opts.prefix && typeof headers.location === 'string' && headers.location.startsWith('/') && !headers.location.startsWith('//')) {
-        headers.location = `${SHARE_PREFIX}${share.id}${headers.location}`;
-      }
-      if (opts.sandbox) {
-        // Same-origin fallback: isolate in an opaque origin so the page can never reach Dreamshift's /api or /ws.
-        headers['content-security-policy'] = 'sandbox allow-forms allow-scripts';
-      }
-      headers['cache-control'] = headers['cache-control'] ?? 'no-store';
-      res.writeHead(upRes.statusCode ?? 502, headers);
-      upRes.on('error', () => {
-        if (!res.destroyed) res.destroy();
-      });
-      upRes.on('close', () => {
-        if (!upRes.complete && !res.writableEnded && !res.destroyed) res.destroy();
-      });
-      upRes.pipe(res);
-    },
-  );
-  req.on('error', () => {
-    up.destroy();
-    if (!res.destroyed) res.destroy();
-  });
-  req.on('close', () => {
-    if (!req.complete) up.destroy();
-  });
-  res.on('close', () => {
-    if (!res.writableEnded) up.destroy();
-  });
-  up.on('timeout', () => up.destroy(new Error('Upstream timed out')));
-  up.on('error', (err) => {
+  const sendError = (err: unknown) => {
     if (res.destroyed) return;
     if (!res.headersSent) {
       const info = shareUpstreamError(share.port, err);
@@ -536,11 +522,80 @@ export function proxyShare(
     } else {
       res.destroy();
     }
+  };
+  let up: http.ClientRequest | null = null;
+  let upSock: net.Socket | null = null;
+  const cancel = connectLoopback(
+    share.port,
+    (sock) => {
+      if (res.destroyed || res.writableEnded || (!req.complete && req.destroyed)) return void sock.destroy();
+      upSock = sock;
+      up = http.request(
+        {
+          hostname: sock.remoteAddress === '::1' ? '::1' : '127.0.0.1',
+          port: share.port,
+          agent: false,
+          createConnection: () => sock,
+          method: req.method,
+          path: upstreamPath,
+          headers: forwardHeaders(req.headers, share.port, { cookies: !opts.sandbox }),
+          timeout: 30_000,
+        },
+        (upRes) => {
+          const headers: http.OutgoingHttpHeaders = { ...upRes.headers };
+          for (const h of HOP_BY_HOP) delete headers[h];
+          // The fallback answers on Dreamshift's own origin: nothing the shared app sends may act on that whole origin
+          // (its cookies, its stored data and service worker, how browsers reach it), only on the sandboxed page.
+          if (opts.sandbox) for (const h of ORIGIN_WIDE) delete headers[h];
+          else if (headers['set-cookie']) headers['set-cookie'] = upRes.headers['set-cookie']!.map(hostOnlyCookie);
+          // Rewrite root-relative redirects back under /s/<id>/ when serving on the prefixed fallback path.
+          if (opts.prefix && typeof headers.location === 'string' && headers.location.startsWith('/') && !headers.location.startsWith('//')) {
+            headers.location = `${SHARE_PREFIX}${share.id}${headers.location}`;
+          }
+          if (opts.sandbox) {
+            // Same-origin fallback: isolate in an opaque origin so the page can never reach Dreamshift's /api or /ws.
+            headers['content-security-policy'] = 'sandbox allow-forms allow-scripts';
+          }
+          headers['cache-control'] = headers['cache-control'] ?? 'no-store';
+          res.writeHead(upRes.statusCode ?? 502, headers);
+          upRes.on('error', () => {
+            if (!res.destroyed) res.destroy();
+          });
+          upRes.on('end', () => sock.destroy());
+          upRes.on('close', () => {
+            if (!upRes.complete && !res.writableEnded && !res.destroyed) res.destroy();
+          });
+          upRes.pipe(res);
+        },
+      );
+      up.on('timeout', () => up!.destroy(new Error('Upstream timed out')));
+      up.on('error', sendError);
+      if (req.readableEnded) up.end();
+      else req.pipe(up);
+    },
+    sendError,
+  );
+  req.on('error', () => {
+    cancel();
+    up?.destroy();
+    upSock?.destroy();
+    if (!res.destroyed) res.destroy();
   });
-  req.pipe(up);
+  req.on('close', () => {
+    if (!req.complete) {
+      cancel();
+      up?.destroy();
+      upSock?.destroy();
+    }
+  });
+  res.on('close', () => {
+    cancel();
+    if (!res.writableEnded) up?.destroy();
+    upSock?.destroy();
+  });
 }
 
-/** Proxies a WebSocket upgrade on a per-share origin (`<id>.share.*`) to `127.0.0.1:<share.port>` (e.g. Vite HMR). */
+/** Proxies a WebSocket upgrade on a per-share origin (`<id>.share.*`) to `127.0.0.1:<share.port>` (or `[::1]:<share.port>`). */
 export function proxyShareUpgrade(
   req: http.IncomingMessage,
   socket: import('node:stream').Duplex,
@@ -569,18 +624,33 @@ export function proxyShareUpgrade(
     if (Array.isArray(v)) for (const item of v) lines.push(`${k}: ${item}`);
     else lines.push(`${k}: ${v}`);
   }
-  const up = net.connect(share.port, '127.0.0.1', () => {
-    up.write(`${lines.join('\r\n')}\r\n\r\n`);
-    if (head.length) up.write(head);
-    up.pipe(socket);
-    socket.pipe(up);
+  let up: net.Socket | null = null;
+  const cancel = connectLoopback(
+    share.port,
+    (sock) => {
+      if (socket.destroyed) return void sock.destroy();
+      up = sock;
+      sock.on('error', () => {
+        if (!socket.destroyed) socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+      });
+      sock.on('close', () => socket.destroy());
+      sock.write(`${lines.join('\r\n')}\r\n\r\n`);
+      if (head.length) sock.write(head);
+      sock.pipe(socket);
+      socket.pipe(sock);
+    },
+    () => {
+      if (!socket.destroyed) socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+    },
+  );
+  socket.on('error', () => {
+    cancel();
+    up?.destroy();
   });
-  up.on('error', () => {
-    if (!socket.destroyed) socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+  socket.on('close', () => {
+    cancel();
+    up?.destroy();
   });
-  socket.on('error', () => up.destroy());
-  socket.on('close', () => up.destroy());
-  up.on('close', () => socket.destroy());
 }
 
 /**

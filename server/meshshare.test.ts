@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -26,6 +27,7 @@ const {
   parseSharePath,
   pauseShare,
   proxyShare,
+  proxyShareUpgrade,
   resetShareCache,
   sendShareNotFound,
   servePhoneShare,
@@ -520,4 +522,37 @@ test('sendShareNotFound tags 404 with x-taskdesk-share-error: not_found and retu
 test('createShare keeps a long label whole at 120 characters', () => {
   const share = createShare({ port: 5173, label: `${'l'.repeat(119)}\u{1F600}tail`, owner: 'alice' });
   assert.equal(share.label, 'l'.repeat(119));
+});
+
+test('proxyShare and proxyShareUpgrade fall back to ::1 for IPv6-only listeners', async () => {
+  const upstream = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', () => res.writeHead(200).end(`${req.method}:${body}`));
+  });
+  upstream.on('upgrade', (_req, sock) => sock.end('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nok'));
+  upstream.listen(0, '::1');
+  await once(upstream, 'listening').catch(() => {});
+  if (!upstream.listening) return;
+  const share = createShare({ port: (upstream.address() as net.AddressInfo).port, owner: 'alice' });
+  const front = http.createServer((req, res) => proxyShare(req, res, share, req.url || '/'));
+  front.on('upgrade', (req, sock, head) => proxyShareUpgrade(req, sock, head, share));
+  await new Promise<void>((r) => front.listen(0, '127.0.0.1', r));
+  const fport = (front.address() as net.AddressInfo).port;
+  try {
+    const res = await fetch(`http://127.0.0.1:${fport}/`, { method: 'POST', body: 'hello-v6' });
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'POST:hello-v6');
+    const upgraded = await new Promise<string>((resolve, reject) => {
+      const s = net.connect(fport, '127.0.0.1', () => s.write('GET /hmr HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'));
+      let out = '';
+      s.on('data', (d) => (out += d.toString()));
+      s.on('end', () => resolve(out));
+      s.on('error', reject);
+    });
+    assert.match(upgraded, /^HTTP\/1\.1 101 Switching Protocols/);
+  } finally {
+    front.close();
+    upstream.close();
+  }
 });

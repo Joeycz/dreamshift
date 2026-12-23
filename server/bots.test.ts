@@ -148,6 +148,26 @@ test('familyOf follows workers of workers; spentOf sums only them', () => {
   assert.equal(bots.spentOf(ids, [row('bot'), row('w2'), row('other')]), Math.round(one * 2 * 100) / 100);
 });
 
+test('familyOf includes createdBy, sideOf, and single-user agent-spawned workers', async () => {
+  const { callApi } = await import('./tools.ts');
+  const { LOCAL_AGENT, LOCAL_CTX } = await import('./ctx.ts');
+  const bot = store.createTask({ prompt: 'b', cwd: dir, model: 'sonnet' });
+  const spawned = await callApi({ ...LOCAL_CTX, via: bot.id }, 'POST', '/api/tasks', { prompt: 'work', cwd: dir });
+  assert.equal(spawned.status, 200);
+  const worker = store.getTask((spawned.body as { id: string }).id)!;
+  assert.equal(worker.parentTaskId, bot.id);
+  const external = await callApi({ ...LOCAL_CTX, via: LOCAL_AGENT }, 'POST', '/api/tasks', { prompt: 'ext', cwd: dir });
+  assert.equal(store.getTask((external.body as { id: string }).id)!.parentTaskId ?? null, null);
+  const tasks = [
+    { id: bot.id },
+    worker,
+    { id: 'mp', createdBy: { kind: 'agent' as const, taskId: bot.id } },
+    { id: 'side', sideOf: 'mp' },
+    { id: 'person', createdBy: { kind: 'person' as const, person: 'ann' } },
+  ];
+  assert.deepEqual([...bots.familyOf(bot.id, tasks)].sort(), [bot.id, 'mp', 'side', worker.id].sort());
+});
+
 test('shippedOf counts distinct PR links of the last week', () => {
   const ev = (at: number, text: string) => ({ id: String(at), at, kind: 'assistant' as const, text });
   const events = [

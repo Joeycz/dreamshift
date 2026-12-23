@@ -341,12 +341,19 @@ export const weekKey = (now = Date.now(), tz?: string | null) => {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 };
 
-/** The task and the tasks it started (workers, parentTaskId), as a set of ids. */
-export function familyOf(taskId: string, tasks: Pick<Task, 'id' | 'parentTaskId'>[]): Set<string> {
+/** The task and the tasks it started (workers via parentTaskId or createdBy, and side chats via sideOf), as a set of ids. */
+export function familyOf(taskId: string, tasks: Pick<Task, 'id' | 'parentTaskId' | 'createdBy' | 'sideOf'>[]): Set<string> {
   const ids = new Set([taskId]);
   for (let grew = true; grew; ) {
     grew = false;
-    for (const t of tasks) if (t.parentTaskId && ids.has(t.parentTaskId) && !ids.has(t.id)) ids.add(t.id), (grew = true);
+    for (const t of tasks) {
+      if (ids.has(t.id)) continue;
+      const by = t.createdBy && t.createdBy.kind !== 'person' ? t.createdBy.taskId : null;
+      if ((t.parentTaskId && ids.has(t.parentTaskId)) || (by && ids.has(by)) || (t.sideOf && ids.has(t.sideOf))) {
+        ids.add(t.id);
+        grew = true;
+      }
+    }
   }
   return ids;
 }

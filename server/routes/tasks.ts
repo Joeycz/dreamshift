@@ -45,7 +45,7 @@ import { openTerminal, phoneSession, phoneIO, plainTail } from '../terminal.ts';
 import { botsShown, currentPerson, getSettings, noteGitFolder, saveSettings, userName } from '../settings.ts';
 import { getPlace, isRemote, listPlaces } from '../places.ts';
 import { AUTO, choosePlace } from '../auto.ts';
-import { byAgent, type Ctx } from '../ctx.ts';
+import { byAgent, LOCAL_AGENT, type Ctx } from '../ctx.ts';
 import { actorPerson, can, ctxPerson, deniedMessage, dropMcpToken, insideHome, isAdmin, personHome, trackTerminal, type Action } from '../authz.ts';
 import { getPerson, isMultiplayer, type Person } from '../people.ts';
 import { eventsToMarkdown, exportDisposition } from '../../web/exportmd.ts';
@@ -1224,7 +1224,9 @@ export function register(router: Router) {
           }
           initialBot = bot;
         }
-        const task = createTask({ id: asked, prompt, cwd, provider, model, traits, ...(auto ? { route: { pick: 'pending' as const, ...(ROUTE_MODES.includes(body.routeMode as RouteMode) ? { mode: body.routeMode as RouteMode } : {}) } } : {}), ...(place === AUTO ? {} : { place }), ...(voice && !prompt ? { title: VOICE_TITLE } : {}), ...(fromTodo ? { title: clip(fromTodo.todo.text, 90) } : {}), ...(initialBot ? { title: botTitle(initialBot) } : {}), ...channel, ...taskOrigin });
+        const parentAgent = ctx.actor.kind === 'agent' ? ctx.actor.taskId : ctx.via;
+        const parentTaskId = parentAgent && parentAgent !== LOCAL_AGENT && getTask(parentAgent) ? parentAgent : undefined;
+        const task = createTask({ id: asked, prompt, cwd, provider, model, traits, ...(auto ? { route: { pick: 'pending' as const, ...(ROUTE_MODES.includes(body.routeMode as RouteMode) ? { mode: body.routeMode as RouteMode } : {}) } } : {}), ...(place === AUTO ? {} : { place }), ...(voice && !prompt ? { title: VOICE_TITLE } : {}), ...(fromTodo ? { title: clip(fromTodo.todo.text, 90) } : {}), ...(initialBot ? { title: botTitle(initialBot) } : {}), ...(parentTaskId ? { parentTaskId } : {}), ...channel, ...taskOrigin });
         if (initialBot) {
           const bot = { ...initialBot, dir: botDirOf(initialBot.name, task.id, botDataDirFor(task)) };
           const person = userName(task.owner ?? currentPerson());
@@ -1260,7 +1262,6 @@ export function register(router: Router) {
           }
         }
         // A chat spawned by another chat's agent can coordinate directly with its parent (both single-user and multiplayer).
-        const parentAgent = ctx.actor.kind === 'agent' ? ctx.actor.taskId : ctx.via;
         if (parentAgent) linkPeers(parentAgent, task.id);
         // A task that runs in a git folder turns Developer on for its person (web/features.ts); off the request's path.
         if (!body.channel) void gitInfoAs(task.owner ? getPerson(task.owner) : undefined, task.cwd).then((g) => g.branch && noteGitFolder(task.owner ?? null), () => {});

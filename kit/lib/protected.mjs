@@ -63,7 +63,7 @@ export function grantEnv(c, token, { dir, expiresAt, scopes, account } = {}) {
   if (p === 'google') {
     // workspace-mcp reads its login from a file: one with this access token only (no refresh token), in a folder of
     // this approval that goes when the approval's server stops.
-    const email = String(c.protected?.email ?? account ?? c.email ?? '').trim().toLowerCase()
+    const email = String(c.protected?.email ?? account ?? c.email ?? c.env?.USER_GOOGLE_EMAIL ?? '').trim()
     if (!email || /[/\\\0]/.test(email) || email.startsWith('.')) throw new Error('No account address for this sign-in.')
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     const file = path.join(dir, `${email}.json`)

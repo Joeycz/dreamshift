@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { grantDir, grantOf, isLoopback, readOnlyTool } from '../lib/protected.mjs'
+import { grantDir, grantEnv, grantOf, isLoopback, readOnlyTool } from '../lib/protected.mjs'
 
 const BIN = fileURLToPath(new URL('../bin/taskdesk', import.meta.url))
 
@@ -70,6 +70,20 @@ test('grantDir: the grant lives under the person folder', () => {
 test('grantDir: characters outside a-z0-9_- never reach the path', () => {
   assert.ok(grantDir('alice', '../etc/passwd').endsWith(path.join('alice', 'etcpasswd')))
   assert.equal(path.basename(grantDir('alice', 'Ab_C-d9')), 'Ab_C-d9')
+})
+
+test('grantEnv: keeps the connector email letter case for Google token files', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'td-grantenv-'))
+  try {
+    const dir1 = path.join(tmp, 'a')
+    grantEnv({ env: { WORKSPACE_MCP_CREDENTIALS_DIR: '/g', USER_GOOGLE_EMAIL: 'Alice.Smith@Example.com' } }, 'tok', { dir: dir1 })
+    assert.deepEqual(fs.readdirSync(dir1), ['Alice.Smith@Example.com.json'])
+    const dir2 = path.join(tmp, 'b')
+    grantEnv({ env: { WORKSPACE_MCP_CREDENTIALS_DIR: '/g' } }, 'tok', { dir: dir2, account: 'Bob.Jones@Example.com' })
+    assert.deepEqual(fs.readdirSync(dir2), ['Bob.Jones@Example.com.json'])
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 })
 
 test('CLI protect move --never keeps the moved connector at level never', () => {

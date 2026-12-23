@@ -543,6 +543,17 @@ test('a task taken over while it works takes no new messages until it moves', as
   assert.equal((await callApi(ctx('ann'), 'POST', `/api/tasks/${t.id}/resume`, {})).status, 409, 'a resume too');
 });
 
+test('a Bot taken over while it works refuses new turns until it moves', async () => {
+  const t = bot();
+  store.updateTask(t.id, { busy: true });
+  assert.equal((await offer(ctx('ann'), t.id, 'bob')).status, 200);
+  assert.equal((await take(ctx('bob'), t.id)).status, 200);
+  assert.equal((await callApi(ctx('ann'), 'POST', `/api/tasks/${t.id}/reply`, { text: 'more', mode: 'continue' })).status, 409);
+  assert.equal((await callApi(ctx('bob'), 'POST', `/api/tasks/${t.id}/reply`, { text: 'hi', mode: 'continue' })).status, 409);
+  assert.equal((await callApi(ctx('ann'), 'POST', `/api/tasks/${t.id}/run-job`, { jobId: 'j1' })).status, 409);
+  assert.equal((await take(ctx('bob'), t.id, true)).status, 200, 'undo still passes');
+});
+
 test('after a handover the task’s connector token from before is refused; the new owner’s turn gets a new one', async () => {
   const { mcpTokenFor, mcpAllowed } = await import('./authz.ts');
   const t = store.createTask({ prompt: 'x', cwd: path.join(dir, 'home', 'td-ann', 'Source'), model: 'opus', owner: 'ann' });

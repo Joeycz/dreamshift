@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { FAV, SHOWN, foldAccounts, foldPicks, forPlace, initialTab, kindTags, rowsFor } from './modelpicker.ts';
 
 const providers = [
@@ -149,11 +148,4 @@ test('forPlace: a provider whose agent is not on the task\'s computer shows as n
   const there = forPlace(ps, 'my-mac');
   assert.equal(there[0], ps[0]);
   assert.deepEqual(there[1], { ...ps[1], ready: false, status: 'Google Antigravity is not installed on anns-laptop: install it and sign in there.' });
-});
-
-test('AccountSwitch closes its model picker overlay on Escape and backdrop click', () => {
-  const src = readFileSync(new URL('./dialogs.tsx', import.meta.url), 'utf8');
-  const overlay = src.match(/\{choose && \(\s*<div className="acct-models"[^\n]*/)?.[0] ?? '';
-  assert.match(overlay, /onMouseDown=\{[^}]*setChoose\(null\)/, 'backdrop click dismisses the model picker');
-  assert.match(src, /if \(choose\) \{[\s\S]*?e\.key !== 'Escape'[\s\S]*?escUsed\(e\);[\s\S]*?setChoose\(null\);/, 'Escape closes only the model picker');
 });

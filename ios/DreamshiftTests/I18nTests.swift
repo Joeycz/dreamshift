@@ -32,6 +32,8 @@ final class I18nTests: XCTestCase {
         }
         XCTAssertEqual(translate(Lang(rawValue: "es")!, "Archive##verb", dict: L10n.load(Lang(rawValue: "es")!, bundle: Bundle(for: Store.self))), "Archivar")
         XCTAssertEqual(Lang(rawValue: "fr")?.locale.identifier, "fr_FR")
+        XCTAssertEqual(Lang(rawValue: "zh-CN")?.locale.identifier, "zh_CN")
+        XCTAssertEqual(Lang.device(for: "zh-Hans-CN"), Lang(rawValue: "zh-CN"))
         XCTAssertEqual(Lang.en.locale.identifier, "en_GB")
         XCTAssertNil(Lang(rawValue: "xx"))
     }

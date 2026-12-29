@@ -45,6 +45,11 @@ struct Lang: Hashable, RawRepresentable {
     /// Every language of the list.
     static var allCases: [Lang] { list.map { Lang(code: $0.code) } }
 
+    /// The app language matching a system preferred language tag (iOS reports Simplified Chinese as "zh-Hans-CN").
+    static func device(for preferred: String) -> Lang {
+        allCases.first { preferred.hasPrefix($0.rawValue) || ($0.rawValue == "zh-CN" && preferred.hasPrefix("zh-Hans")) } ?? .en
+    }
+
     private var entry: Entry? { Lang.list.first { $0.code == rawValue } }
 
     /// Its own name ("Deutsch"), as the language picker shows it.
@@ -86,7 +91,7 @@ final class L10n: ObservableObject {
         // Nothing saved (the notification and AutoFill extensions have no App Group, a fresh install before /api/me):
         // the phone's own language.
         let preferred = Locale.preferredLanguages.first ?? ""
-        let device = Lang.allCases.first { preferred.hasPrefix($0.rawValue) } ?? .en
+        let device = Lang.device(for: preferred)
         lang = Lang(rawValue: shared ?? own ?? "") ?? device
         // A language saved before the App Group had it (an older build): copy it over, so the extensions see it too.
         if shared == nil, let own { L10n.groupDefaults?.set(own, forKey: L10n.key) }

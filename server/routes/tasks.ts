@@ -1332,6 +1332,11 @@ export function register(router: Router) {
         if (parentAgent) linkPeers(parentAgent, task.id);
         // A task that runs in a git folder turns Developer on for its person (web/features.ts); off the request's path.
         if (!body.channel) void gitInfoAs(task.owner ? getPerson(task.owner) : undefined, task.cwd).then((g) => g.branch && noteGitFolder(task.owner ?? null), () => {});
+        if (repeat) {
+          // The app sends its time zone (`tz`), like a reminder (#949): "Every day 9:00" is 9:00 where the person is (#1170).
+          const { tz } = addJob(task.id, { cron: repeat.cron, prompt, fresh: true, connectors: null, about: repeat.about, by: byOf(ctx, task.id), tz: body.tz, ranNow: true });
+          updateTask(task.id, { notes: [`[Dreamshift: ${userName(task.owner ?? currentPerson())} set this chat to repeat (cron "${repeat.cron}", ${tz ? `time zone ${tz}` : 'the server\'s time zone'}). This first run is now; later runs start by themselves as fresh sessions with the same message. Do not call schedule for it again.]`] });
+        }
         if (fromTodo) {
           fromTodo.link(task.id);
           if (fromTodo.from) activity(task.id, 'split', 'To-do handed over from', { ref: refOf(fromTodo.from.id) });
@@ -1343,11 +1348,6 @@ export function register(router: Router) {
           } catch (e) {
             console.error(`[issues] ${(e as Error).message}`);
           }
-        }
-        if (repeat) {
-          // The app sends its time zone (`tz`), like a reminder (#949): "Every day 9:00" is 9:00 where the person is (#1170).
-          const { tz } = addJob(task.id, { cron: repeat.cron, prompt, fresh: true, connectors: null, about: repeat.about, by: byOf(ctx, task.id), tz: body.tz, ranNow: true });
-          updateTask(task.id, { notes: [`[Dreamshift: ${userName(task.owner ?? currentPerson())} set this chat to repeat (cron "${repeat.cron}", ${tz ? `time zone ${tz}` : 'the server\'s time zone'}). This first run is now; later runs start by themselves as fresh sessions with the same message. Do not call schedule for it again.]`] });
         }
         if (notThere) activity(task.id, 'place', `Stays on ${hubName()}: ${notThere}`);
         if (voice) claimVoice(voice.id, task.id);

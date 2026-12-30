@@ -1482,18 +1482,21 @@ const MAX_INLINE_N = 8
  *  image, so a small mail that names one image a thousand times would grow to hundreds of MB; the input limits above
  *  only cover what is fetched. 8 images of MAX_INLINE, each named once, fit. */
 export const MAX_INLINE_TOTAL = 8_000_000
-// A shorter Content-ID must not consume the start of another image's address.
+function decodeCid(raw) {
+  if (!raw.includes('%')) return raw
+  try { return decodeURIComponent(raw) } catch { return raw }
+}
+// A shorter Content-ID must not consume the start of another image's address,
+// and cid: URLs may percent-encode Content-ID characters (RFC 2392, e.g. %40 for @).
 function splitCid(html, ref) {
-  const chunks = []
-  let start = 0
   const id = ref.slice(4)
   if (!id) return [html]
-  for (let i = html.indexOf(id); i !== -1; i = html.indexOf(id, i + id.length)) {
-    if (i - 4 < start || html.slice(i - 4, i).toLowerCase() !== 'cid:') continue
-    const end = i + id.length
-    if (end < html.length && !/["'\s>)]/.test(html[end])) continue
-    chunks.push(html.slice(start, i - 4))
-    start = end
+  const chunks = []
+  let start = 0
+  for (const m of html.matchAll(/(?<![A-Za-z0-9+.-])cid:([^"'\s>)]+)/gi)) {
+    if (m[1] !== id && decodeCid(m[1]) !== id) continue
+    chunks.push(html.slice(start, m.index))
+    start = m.index + m[0].length
   }
   chunks.push(html.slice(start))
   return chunks
@@ -1505,7 +1508,7 @@ export function mailParts(payload) {
   const walk = p => {
     if (!p) return
     const type = String(p.mimeType ?? '').toLowerCase()
-    const cid = header(p, 'Content-ID').replace(/^<|>$/g, '')
+    const cid = header(p, 'Content-ID').trim().replace(/^<|>$/g, '').trim()
     const disp = header(p, 'Content-Disposition').toLowerCase()
     const inline = cid && type.startsWith('image/') && !disp.startsWith('attachment')
     if (inline || p.filename) {

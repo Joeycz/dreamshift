@@ -8,6 +8,16 @@ import { UI_LANGUAGES, type Lang } from '../web/i18n/server.ts';
 
 export type { Lang };
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The UI language matching an OS locale tag (e.g. "de-DE", "zh-Hans-CN", "zh_CN.UTF-8"), reading each language's
+ *  `code` and optional `systemTags` from shared/i18n/languages.json; else English. */
+export function macLangFor(first: string): Lang {
+  const tag = first.replace(/_/g, '-');
+  const matches = (prefix: string) => new RegExp(`^${escapeRe(prefix)}(?:[-.]|$)`, 'i').test(tag);
+  return UI_LANGUAGES.find((l) => matches(l.code) || (l.systemTags?.some(matches) ?? false))?.code ?? 'en';
+}
+
 let lang: Lang | null = null;
 /** The computer's language (macOS: the first of AppleLanguages) when it is one of the app's (shared/i18n/languages.json),
  *  else English; read once. */
@@ -20,8 +30,7 @@ export function macLang(): Lang {
   } catch {
     first = process.env.LANG ?? '';
   }
-  const tag = first.replace(/_/g, '-');
-  lang = UI_LANGUAGES.find((l) => new RegExp(`^${l.code}(?:[-.]|$)`, 'i').test(tag) || (l.code === 'zh-CN' && /^zh-Hans(?:[-.]|$)/i.test(tag)))?.code ?? 'en';
+  lang = macLangFor(first);
   return lang;
 }
 export const _setLang = (l: Lang | null) => void (lang = l);

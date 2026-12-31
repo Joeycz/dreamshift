@@ -18,6 +18,7 @@ import https from 'node:https';
 import net from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { blockedAddress } from './netaddr.ts';
+import { decodeEntities } from '../kit/lib/mailtext.mjs';
 import { cssUrlRule } from '../web/urlfind.ts';
 
 export const MAIL_IMG = '/mailimg/';
@@ -54,9 +55,6 @@ export function checkPath(person: string | null, path: string): string | null {
   return got.length === want.length && crypto.timingSafeEqual(got, want) ? address : null;
 }
 
-const ENTITIES: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', '#38': '&', '#x26': '&', '#39': "'", '#34': '"' };
-const unentity = (s: string) => s.replace(/&(amp|quot|apos|lt|gt|#38|#x26|#39|#34);/gi, (_, e: string) => ENTITIES[e.toLowerCase()] ?? _);
-
 /** URLs from an HTML `srcset` value, keeping commas inside CDN paths (e.g. `w_400,q_80/hero.jpg 400w`). */
 function srcsetUrls(value: string): string[] {
   const out: string[] = [];
@@ -81,7 +79,7 @@ function srcsetUrls(value: string): string[] {
 export function imageLinks(person: string | null, html: string): Record<string, string> {
   const found = new Set<string>();
   const add = (raw: string) => {
-    const a = unentity(raw.trim());
+    const a = decodeEntities(raw.trim());
     if (/^(https?:)?\/\//i.test(a) && a.length <= 4000) found.add(a);
   };
   html = html.replace(/<!--[\s\S]*?-->/g, ''); // never what a comment holds

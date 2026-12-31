@@ -52,6 +52,24 @@ test('imageLinks: decodes HTML-encoded single and numeric double quotes inside C
   ]);
 });
 
+test('imageLinks and proxyCss: decodes zero-padded, hex and named HTML entities in src and CSS url()', () => {
+  const html = `<img src="https://cdn.example.com/a.png?w=600&#038;q=80&amp;tag=caf&eacute;">
+    <div style="background-image:url(&#x27;https://cdn.example.com/b.png?x=1&#x26;y=2&#x27;)"></div>
+    <div style="background-image:url(&#039;https://cdn.example.com/c.png&#039;)"></div>
+    <div style="background-image:url(&#x22;https://cdn.example.com/d.png&#x22;)"></div>
+    <div style="background-image:url(&#034;https://cdn.example.com/e.png&#034;)"></div>`;
+  const links = imageLinks('alice', html);
+  assert.deepEqual(Object.keys(links).sort(), [
+    'https://cdn.example.com/a.png?w=600&q=80&tag=café',
+    'https://cdn.example.com/b.png?x=1&y=2',
+    'https://cdn.example.com/c.png',
+    'https://cdn.example.com/d.png',
+    'https://cdn.example.com/e.png',
+  ]);
+  const bg = 'https://cdn.example.com/b.png?x=1&y=2';
+  assert.equal(proxyCss(`background-image:url('${bg}')`, (u) => links[u] ?? null), `background-image:url("${links[bg]}")`);
+});
+
 test('imageLinks and proxyCss: parentheses in a CSS background file name are kept', () => {
   const url = 'https://example.com/hero_(1).png';
   const links = imageLinks('alice', `<div style="background:url(&quot;${url}&quot;)"></div>`);

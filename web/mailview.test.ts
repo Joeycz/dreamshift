@@ -295,6 +295,16 @@ test("linkify: an earlier @mention does not swallow a later web link or another 
   ]);
 });
 
+test("linkify: angle-bracketed URLs and mailto links after punctuation keep their address", () => {
+  assert.deepEqual(linkify("See (<https://example.com/docs>)"), [{ text: "See (" }, { text: "https://example.com/docs", href: "https://example.com/docs" }, { text: ")" }]);
+  assert.deepEqual(linkify("Contact (<mailto:jane@example.com>)"), [{ text: "Contact (" }, { text: "jane@example.com", href: "mailto:jane@example.com" }, { text: ")" }]);
+  assert.deepEqual(linkify("(<https://example.com/a>,<https://example.com/b>)"), [
+    { text: "(" }, { text: "https://example.com/a", href: "https://example.com/a" }, { text: "," }, { text: "https://example.com/b", href: "https://example.com/b" }, { text: ")" },
+  ]);
+  assert.deepEqual(linkify("Details(<https://example.com/docs>)"), [{ text: "Details(" }, { text: "https://example.com/docs", href: "https://example.com/docs" }, { text: ")" }]);
+  assert.deepEqual(linkify("Hi @Alice (<mailto:bob@example.com>)"), [{ text: "Hi @Alice (" }, { text: "bob@example.com", href: "mailto:bob@example.com" }, { text: ")" }]);
+});
+
 test("formatAddr escapes backslashes so parseAddrs keeps the recipient list intact", () => {
   const header = [
     formatAddr({ name: "Foo, Bar \\", email: "a@example.com" }),

@@ -208,14 +208,12 @@ export function linkify(text: string): Seg[] {
     const before = src.slice(last, i);
     const line = before.slice(before.lastIndexOf("\n") + 1);
     // A mailto mention: from its nearest "@" (up to 6 words back); else the last word.
-    // Opening brackets, quotes or delimiters right before `<...>` introduce a bare address, not an anchor label.
-    const words = line.match(/\S+\s*/g) ?? [];
-    const lastWord = words[words.length - 1] ?? "";
-    const hasLabel = !!lastWord && !/\s$/.test(line) && /[\p{L}\p{N}]/u.test(lastWord) && !/[\p{Ps}\p{Pi}"'`,;:：，、=]$/u.test(line);
-    if (!hasLabel) {
+    // Only text ending in a letter or digit directly before `<...>` is an Outlook anchor label; otherwise keep the bare address.
+    if (!/[\p{L}\p{N}\p{M}]$/u.test(line)) {
       plain(before);
       out.push({ text: m[1].replace(/^mailto:/i, ""), href: m[1] });
     } else {
+      const words = line.match(/\S+\s*/g) ?? [];
       let k = words.length - 1;
       if (/^mailto:/i.test(m[1])) {
         for (let j = words.length - 1; j >= Math.max(0, words.length - 6); j--) {

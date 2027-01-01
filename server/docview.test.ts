@@ -149,6 +149,14 @@ test('Excel preview: a clock without hours starts at the minutes (built-in mm:ss
   assert.equal(formatNumber(sec(3725), 'h:mm:ss'), '01:02:05', 'a clock with hours is as before');
 });
 
+test('Excel preview keeps month codes when quoted text, a locale tag or hours sit next to them', () => {
+  assert.equal(formatNumber(46023, 'mmm "Sales"'), 'Jan Sales');
+  assert.equal(formatNumber(46023, 'yyyy-mm "Sales"'), '2026-01 Sales');
+  assert.equal(formatNumber(46023, 'mmmm[$-sv-SE]'), 'januari');
+  assert.equal(formatNumber(46023.5, 'h "hrs," mmm d'), '12 hrs, Jan 1');
+  assert.equal(formatNumber(46023 + 65 / 86400, 'd mmm mm"m" ss"s"'), '1 Jan 01m 05s');
+});
+
 test('number formats: a comma after the last digit shows thousands or millions (a report "in thousands")', () => {
   // Each comma that ends the digits divides by 1,000; one between digits stays the thousands separator.
   assert.equal(formatNumber(1234567, '#,##0,'), '1,235');

@@ -615,7 +615,7 @@ export function formatNumber(v: number, code: string | undefined, date1904 = fal
     const time = hours + minutes + seconds + fraction + period;
     // A month or day by name, or a date without all its parts ("Jan-27", a calendar's "10"), shows as the format writes
     // it: the whole date would name a day the sheet does not. All in numbers it stays year-month-day, the same everywhere.
-    const dateOnly = bare.replace(/AM\/PM/gi, '').replace(/(h[^a-z]*)m+/gi, '$1').replace(/m+(?=[^a-z]*s)/gi, '');
+    const dateOnly = bare.replace(/AM\/PM/gi, '').replace(/(h[^a-z]*)m{1,2}(?!m)/gi, '$1').replace(/m{1,2}(?!m)(?=[^a-z]*s)/gi, '');
     const whole = /y/i.test(dateOnly) && /m/i.test(dateOnly) && /d/i.test(dateOnly);
     if (/[ymd]/i.test(dateOnly) && (!whole || /mmm|ddd/i.test(dateOnly)) && !/[a-z]/i.test(dateOnly.replace(/[dhmsy]/gi, ''))) {
       const lang = dateLang(toks);
@@ -637,8 +637,9 @@ export function formatNumber(v: number, code: string | undefined, date1904 = fal
         if (last === 'h') return pad(amPm ? hour % 12 || 12 : hour, n);
         if (last === 's') return pad(d.getUTCSeconds(), 2) + fraction;
         if (last === 'd') return n > 2 ? named('weekday', n > 3 ? 'long' : 'short') : pad(d.getUTCDate(), n);
-        // After the hour or before the seconds, `m` is the minutes.
-        if (before === 'h' || /^[^a-z]*s/i.test(pick.slice(at + n))) return pad(d.getUTCMinutes(), n);
+        // After the hour or before the seconds, `m` or `mm` is the minutes (skipping quoted, escaped and bracketed tokens).
+        const rest = pick.slice(at + n).replace(/"[^"]*"|\\.|\[[^\][]*\]|[_*]./g, '');
+        if (n <= 2 && (before === 'h' || /^[^a-z]*s/i.test(rest))) return pad(d.getUTCMinutes(), n);
         return n > 2 ? named('month', n === 3 ? 'short' : n === 5 ? 'narrow' : 'long') : pad(d.getUTCMonth() + 1, n);
       }).trim();
     }

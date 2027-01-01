@@ -38,6 +38,23 @@ test('undo of an idle task puts back its state as before', async () => {
   assert.deepEqual([t.status, t.pending], ['input', 'done']);
 });
 
+test('undo of an archive opens the question again on a chat with a schedule', async () => {
+  const workflow = { jobs: [{ id: 'j1', cron: '0 9 * * *', prompt: 'report', nextRunAt: Date.now() + 3_600_000 }] };
+  const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus' });
+  const card = (question: string) => store.addEvent(t.id, { kind: 'ask', question, options: [{ label: 'Yes' }], links: [], commands: [] });
+  store.updateTask(t.id, { workflow });
+  card('Put away for good?');
+  await callApi(LOCAL_CTX, 'POST', `/api/tasks/${t.id}/archive`, {});
+  card('Send the report?');
+  store.updateTask(t.id, { status: 'input', pending: 'ask' });
+  // A double tap on Archive: the second one closes nothing and must not lose what the first one closed.
+  for (let i = 0; i < 2; i++) await callApi(LOCAL_CTX, 'POST', `/api/tasks/${t.id}/archive`, {});
+  await callApi(LOCAL_CTX, 'POST', `/api/tasks/${t.id}/restore`, { status: 'input', pending: 'ask', resume: false });
+  const open = store.getEvents(t.id).filter((e) => e.kind === 'ask' && !e.answered && !e.closed).map((e) => (e as { question: string }).question);
+  assert.deepEqual(open, ['Send the report?']);
+  assert.equal(store.getTask(t.id)!.asking, true);
+});
+
 test('undo of an archive puts back the reminder\'s follow-up and its card (#3662)', async () => {
   const until = Date.now() + 3_600_000;
   const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus' });

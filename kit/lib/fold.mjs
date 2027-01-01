@@ -4,16 +4,21 @@
 // (memstore.mjs) and the overlap of chat titles (server/overlap.ts). Names → ids and slugs use asciiFold in letters.mjs
 // instead (ASCII only). Pure, no dependencies. Offsets are UTF-16 units.
 
-/** Letters that do not come apart under NFD, the final sigma, the apostrophes ’ (what a phone keyboard types) and ʼ,
- *  the Lao and Thai letters that keyboards also type as two (ຳ ໜ ໝ ำ), and the Arabic-script letters that Arabic and
- *  Persian keyboards type differently (Persian ی and Arabic ى as Arabic ي, Persian ک as Arabic ك, ة as ه). Both cases
- *  of a letter, so the order with lower case does not matter. */
+/** Letters that do not come apart under NFD, the final sigma, the apostrophes ’/‘ (what phone/Uzbek keyboards type)
+ *  and ʼ/ʻ (Uzbek oʻ/gʻ), the Kazakh and Uzbek Cyrillic letters that a Russian keyboard does not have (қ as к, ұ and
+ *  ү as у, һ and ҳ as х; not і, as Ukrainian has і and и),
+ *  the Lao and Thai letters that keyboards also type as two (ຳ ໜ ໝ ำ), and the Arabic-script letters that Arabic,
+ *  Persian and Urdu keyboards type differently (Persian ی and Arabic ى as Arabic ي, Persian ک as Arabic ك, ة and Urdu
+ *  ہ and ۃ as ه). Both cases of a letter, so the order with lower case does not matter. */
 const SPECIAL = {
   ß: 'ss', ẞ: 'ss', æ: 'ae', Æ: 'ae', œ: 'oe', Œ: 'oe', ø: 'o', Ø: 'o', ł: 'l', Ł: 'l',
   đ: 'd', Đ: 'd', ð: 'd', Ð: 'd', þ: 'th', Þ: 'th', ı: 'i', İ: 'i', ς: 'σ',
-  '’': "'", 'ʼ': "'",
+  '’': "'", '‘': "'", 'ʼ': "'", 'ʻ': "'",
+  ә: 'а', Ә: 'а', ғ: 'г', Ғ: 'г', қ: 'к', Қ: 'к', ң: 'н', Ң: 'н', ө: 'о', Ө: 'о',
+  ұ: 'у', Ұ: 'у', ү: 'у', Ү: 'у', һ: 'х', Һ: 'х', ҳ: 'х', Ҳ: 'х',
   '\u0eb3': '\u0ecd\u0eb2', '\u0edc': '\u0eab\u0e99', '\u0edd': '\u0eab\u0ea1', '\u0e33': '\u0e4d\u0e32',
   '\u06cc': '\u064a', '\u0649': '\u064a', '\u06a9': '\u0643', '\u0629': '\u0647',
+  '\u06c1': '\u0647', '\u06c3': '\u0647',
 }
 
 /** Lao and Thai "am" with a tone mark (ນ້ຳ, น้ำ): the ring and the tone look the same in either order; the tone first. */
@@ -135,8 +140,9 @@ const GROUPED = /[\u1161-\u1175\u11a8-\u11c2\uff9e\uff9f]|(?![\u0300-\u036f\u064
 const SLOW = /[^\x00-\x7f]|[\t-\r]/gu
 
 /** Case- and accent-insensitive form: NFKD without accents (full-width and half-width forms as their plain letter),
- *  ß→ss, æ→ae, œ→oe, ø→o, ł→l, đ/ð→d, þ→th, ı/İ→i, ’/ʼ→', digits of every script as 0–9, invisible format
- *  characters and the tatweel dropped, the Arabic-script pairs ی/ى→ي, ک→ك, ة→ه, lower case, every whitespace a plain
+ *  the Kazakh and Uzbek Cyrillic letters ә→а, ғ→г, қ→к, ң→н, ө→о, ұ/ү→у, һ/ҳ→х,
+ *  ß→ss, æ→ae, œ→oe, ø→o, ł→l, đ/ð→d, þ→th, ı/İ→i, ’/‘/ʼ/ʻ→', digits of every script as 0–9, invisible format
+ *  characters and the tatweel dropped, the Arabic-script pairs ی/ى→ي, ک→ك, ة/ہ/ۃ→ه, lower case, every whitespace a plain
  *  space. Compare only folded text with folded text. */
 export const fold = (s) => (GROUPED.test(s) ? foldMap(s).text : toneFirst(s).replace(SLOW, foldChar).toLowerCase())
 

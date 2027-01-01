@@ -54,6 +54,30 @@ export function readJson(file, fallback) {
   }
 }
 
+/**
+ * A JSON file for a caller that writes it back (~/.claude/settings.json, config.json: people edit them by hand). No file
+ * or an empty one is {}; one that does not parse throws (code BAD_JSON), so it is never written over. Callers that only
+ * look use readJson.
+ */
+export function readJsonForWrite(file) {
+  let text
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch (err) {
+    if (err.code === 'ENOENT') return {}
+    throw err
+  }
+  if (!text.trim()) return {}
+  try {
+    return JSON.parse(text)
+  } catch (err) {
+    // Only the place: the parser's own message can quote the file, which may hold keys (env).
+    const at = err.message.match(/line \d+ column \d+/)?.[0]
+    const shown = file.startsWith(`${HOME}/`) ? `~${file.slice(HOME.length)}` : file
+    throw Object.assign(new Error(`${shown} is not valid JSON${at ? ` (${at})` : ''}, so Dreamshift left it as it is. Correct the file, then run: dreamshift setup`), { code: 'BAD_JSON' })
+  }
+}
+
 /** JSON written whole (writeatomic.cjs), mode 600 unless told otherwise. */
 export function writeJson(file, data, { indent = 2, mode = 0o600 } = {}) {
   writeFileAtomic(file, `${JSON.stringify(data, null, indent)}\n`, { mode })

@@ -10,6 +10,7 @@ import { DATA_DIR } from './store.ts';
 import { removeServiceDirs, req, startService } from './testservice.ts';
 import { devScript, devUnit, devUrl, listDevServers, parseLaunch, portAnswers, readLaunch, safeRel, shq, startDevServer, stopDevServer } from './devservers.ts';
 import { until } from './testuntil.ts';
+import { randomPort } from './testport.ts';
 
 test('parseLaunch reads the configurations', () => {
   const r = parseLaunch(JSON.stringify({
@@ -173,9 +174,6 @@ test('a detached dev-server spawn failure is reported without crashing the calle
     for (const d of [root, data, home, elsewhere]) fs.rmSync(d, { recursive: true, force: true });
   }
 });
-
-/** Below 32768: from there on Linux gives out ports to every connection and listen(0) of the tests running beside this one. */
-const randomPort = () => 20000 + Math.floor(Math.random() * 12_000);
 
 test('stopDevServer ends the server too when its wrapper is gone first', { skip: process.platform === 'win32' }, async () => {
   const port = randomPort();

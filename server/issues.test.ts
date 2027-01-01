@@ -120,6 +120,33 @@ test('Undo of a removed shared group: same id, a teammate\'s to-do back in it, o
   assert.throws(() => issues.restoreGroup(ann, g.id), /no longer/);
 });
 
+test('removing a group clears its id from linked done cards and openTodos (also teammates’ in a shared group); Undo puts it back', () => {
+  const g = issues.addGroup('ann', { name: 'CardClear', shared: true });
+  const tAnn = store.createTask({ prompt: 'Ann launch', cwd: dir, model: 'm', owner: 'ann' } as Parameters<typeof store.createTask>[0]);
+  const cAnn = store.addEvent(tAnn.id, { kind: 'done', summary: 'Done', links: [], todos: [{ text: 'Send email', group: g.id }] } as never);
+  issues.syncCardTodos(tAnn.id);
+  issues.removeGroup(ann, g.id);
+  const annGroup = () => {
+    const c = store.getEvents(tAnn.id).find((e) => e.id === cAnn.id);
+    return c?.kind === 'done' ? c.todos?.[0]?.group : 'wrong';
+  };
+  assert.equal(annGroup(), undefined);
+  assert.equal(openTodosOf(store.getEvents(tAnn.id))[0]?.group, undefined);
+  issues.restoreGroup(ann, g.id);
+  assert.equal(annGroup(), g.id);
+  assert.equal(openTodosOf(store.getEvents(tAnn.id))[0]?.group, g.id);
+
+  // Also through todos.removeGroup when removing a shared group with a teammate's done card.
+  const g2 = issues.addGroup('ann', { name: 'TeamCardClear', shared: true });
+  const tBob = store.createTask({ prompt: 'Bob ops', cwd: dir, model: 'm', owner: 'bob' } as Parameters<typeof store.createTask>[0]);
+  const cBob = store.addEvent(tBob.id, { kind: 'done', summary: 'Done', links: [], todos: [{ text: 'Rotate key', group: g2.id }] } as never);
+  issues.syncCardTodos(tBob.id);
+  todos.removeGroup(ann, g2.id);
+  const bobCard = store.getEvents(tBob.id).find((e) => e.id === cBob.id);
+  assert.equal((bobCard?.kind === 'done' ? bobCard.todos?.[0]?.group : 'wrong'), undefined);
+  assert.equal(openTodosOf(store.getEvents(tBob.id))[0]?.group, undefined);
+});
+
 test('a to-do given away from a private group shows for the person who does it, the rest of the group stays private', () => {
   const g = issues.addGroup('ann', { name: 'Office', shared: false });
   const given = issues.addIssue(ann, { title: 'Order the printer', group: g.id, assignee: 'bob' });
@@ -460,6 +487,37 @@ test('a newer done card fills in a due date and group missing on the existing to
   const card = store.getEvents(task.id).find((e) => e.id === second.id);
   const todos = card?.kind === 'done' ? card.todos : undefined;
   assert.deepEqual([todos?.[0].due, todos?.[0].group, todos?.[1].due], ['2099-03-06', acme.id, '2099-01-01']);
+});
+
+test('Undo restores the group of every to-do on the same done card', () => {
+  issues.watchTasks();
+  const task = store.createTask({ prompt: 'Launch', cwd: dir, model: 'm', owner: 'ann' });
+  const group = issues.addGroup('ann', { name: 'Release' }).id;
+  const todos = [{ text: 'Write notes', group }, { text: 'Publish', group }];
+  store.addEvent(task.id, { kind: 'done', summary: 'Launch', links: [], todos });
+  const groups = () => openTodosOf(store.getEvents(task.id)).map((t) => t.group);
+  issues.removeGroup(ann, group);
+  assert.deepEqual(groups(), [undefined, undefined]);
+  issues.restoreGroup(ann, group);
+  assert.deepEqual(groups(), [group, group]);
+  assert.deepEqual(todos.map((_, i) => issues.issueOfCard(task.id, i)?.group), [group, group]);
+});
+
+test('a newer done card keeps the dates, reminders and group of both repeated to-dos', () => {
+  issues.watchTasks();
+  const task = store.createTask({ prompt: 'Trip', cwd: dir, model: 'm', owner: 'ann' });
+  const group = issues.addGroup('ann', { name: 'Travel' }).id;
+  const todos = [
+    { text: 'Pay deposit', due: '2099-01-05T12:00', remind: [60], group },
+    { text: 'Book taxi', due: '2099-01-05T13:00', remind: [30], group },
+  ];
+  store.addEvent(task.id, { kind: 'done', summary: 'Trip', links: [], todos });
+  const card = store.addEvent(task.id, { kind: 'done', summary: 'Updated trip', links: [], todos: todos.map(({ text }) => ({ text })) });
+  assert.deepEqual(card.kind === 'done' && card.todos, todos);
+  for (const [index, expected] of todos.entries()) {
+    const { text, due, remind, group } = issues.issueOfCard(task.id, index)!;
+    assert.deepEqual({ text, due, remind, group }, expected);
+  }
 });
 
 test("a teammate's tick, edit and delete of a done card's to-do stay, and the owner's card follows", () => {

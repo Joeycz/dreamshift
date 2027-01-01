@@ -548,6 +548,23 @@ function pickSection(sec: string[], v: number): { section: string; negative: str
   return { section, negative: onlyNegative || /[(-]/.test(bare) ? bare : undefined, matched };
 }
 
+/** The languages a date format can name for its months and weekdays (`[$-421]mmmm` is Desember), by the language part of
+ *  a Windows language id: its low ten bits (country, calendar and digits stand above them). Others show English names. */
+const DATE_LANGS: Record<number, string> = {
+  0x02: 'bg', 0x05: 'cs', 0x06: 'da', 0x07: 'de', 0x08: 'el', 0x0a: 'es', 0x0b: 'fi', 0x0c: 'fr', 0x0e: 'hu', 0x10: 'it', 0x13: 'nl', 0x14: 'nb',
+  0x15: 'pl', 0x16: 'pt', 0x18: 'ro', 0x19: 'ru', 0x1b: 'sk', 0x1d: 'sv', 0x1e: 'th', 0x1f: 'tr', 0x21: 'id', 0x22: 'uk', 0x24: 'sl', 0x3e: 'ms',
+};
+
+/** The language of a date section's tag, as a Windows id (`[$-421]`) or a name (`[$-id-ID]`); English without a known one. */
+function dateLang(toks: FormatToken[]): string {
+  for (const t of toks) {
+    const [, id, name] = (t.kind === 'tag' && /^\[\$-(?:([0-9a-f]+)|([a-z]{2})-[a-z-]+)\]$/i.exec(t.raw)) || [];
+    const lang = id ? DATE_LANGS[parseInt(id, 16) & 0x3ff] : Object.values(DATE_LANGS).find((l) => l === name?.toLowerCase());
+    if (lang) return lang;
+  }
+  return 'en-US';
+}
+
 /** A cell's number as Excel would show it with that format (the common cases: dates, times, decimals, thousands,
  *  percent, a currency sign; anything else falls back to the plain number). Pure. */
 export function formatNumber(v: number, code: string | undefined, date1904 = false): string {
@@ -601,7 +618,13 @@ export function formatNumber(v: number, code: string | undefined, date1904 = fal
     const dateOnly = bare.replace(/AM\/PM/gi, '').replace(/(h[^a-z]*)m+/gi, '$1').replace(/m+(?=[^a-z]*s)/gi, '');
     const whole = /y/i.test(dateOnly) && /m/i.test(dateOnly) && /d/i.test(dateOnly);
     if (/[ymd]/i.test(dateOnly) && (!whole || /mmm|ddd/i.test(dateOnly)) && !/[a-z]/i.test(dateOnly.replace(/[dhmsy]/gi, ''))) {
-      const named = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('en-US', { ...o, timeZone: 'UTC' });
+      const lang = dateLang(toks);
+      // Beside its day a full month name can have another form (Polish "30 grudnia", but "grudzień 2026").
+      const besideDay = /(?:^|[^d])d{1,2}(?!d)/i.test(dateOnly);
+      const named = (part: 'month' | 'weekday', style: 'long' | 'short' | 'narrow') =>
+        new Intl.DateTimeFormat(lang, { [part]: style, ...(part === 'month' && style === 'long' && besideDay ? { day: 'numeric' } : {}), calendar: 'gregory', timeZone: 'UTC' })
+          .formatToParts(d)
+          .find((x) => x.type === part)!.value;
       let last = '';
       return pick.replace(/"([^"]*)"|\\(.)|\[[^\][]*\]|[_*].|AM\/PM|y+|m+|d+|h+|s+(?:\.0+)?/gi, (part: string, quoted: string | undefined, escaped: string | undefined, at: number) => {
         if (quoted !== undefined || escaped !== undefined) return quoted ?? escaped!;
@@ -613,10 +636,10 @@ export function formatNumber(v: number, code: string | undefined, date1904 = fal
         if (last === 'y') return String(d.getUTCFullYear()).slice(n > 2 ? 0 : -2);
         if (last === 'h') return pad(amPm ? hour % 12 || 12 : hour, n);
         if (last === 's') return pad(d.getUTCSeconds(), 2) + fraction;
-        if (last === 'd') return n > 2 ? named({ weekday: n > 3 ? 'long' : 'short' }) : pad(d.getUTCDate(), n);
+        if (last === 'd') return n > 2 ? named('weekday', n > 3 ? 'long' : 'short') : pad(d.getUTCDate(), n);
         // After the hour or before the seconds, `m` is the minutes.
         if (before === 'h' || /^[^a-z]*s/i.test(pick.slice(at + n))) return pad(d.getUTCMinutes(), n);
-        return n > 2 ? named({ month: n === 3 ? 'short' : n === 5 ? 'narrow' : 'long' }) : pad(d.getUTCMonth() + 1, n);
+        return n > 2 ? named('month', n === 3 ? 'short' : n === 5 ? 'narrow' : 'long') : pad(d.getUTCMonth() + 1, n);
       }).trim();
     }
     return hasDate && hasTime ? `${date} ${time}` : hasTime ? time : date;

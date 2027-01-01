@@ -84,8 +84,12 @@ test('vault slugs: every case of web/vaultslug.cases.json, the same as the serve
   for (const c of slugs) assert.equal(dk.slugOf(c.name), c.slug, JSON.stringify(c.name));
 });
 
-test('the request and its words: the Mac\'s own checks and texts', async () => {
+test('the request and its words: the Mac\'s own checks and texts', async (t) => {
   const mac = await import('../server/loginsmac.ts');
+  // The Touch ID sheet's words follow the computer's language; this test reads the English ones.
+  const { _setLang } = await import('../server/macprompt.ts');
+  _setLang('en');
+  t.after(() => _setLang(null));
   const k = key();
   const m = { ...askMsg(k.pub, 'alice', 'taxes'), vaultNames: { taxes: 'Holiday photos' } };
   assert.deepEqual(dk.readAsk(m), mac.readAsk(m));

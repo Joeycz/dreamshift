@@ -134,9 +134,9 @@ export function readClaude(lines, id) {
   let entry = null
   let title = null
   let summary = null
-  let first = null
   let last = 0
   const messages = []
+  const sent = new Map() // the entry a message of the person follows → its place in `messages`
   for (const line of lines) {
     const e = parse(line)
     if (!e) continue
@@ -157,13 +157,21 @@ export function readClaude(lines, id) {
     // One assistant answer arrives as several lines (text, tools, text): join its texts.
     const prev = messages[messages.length - 1]
     if (role === 'assistant' && prev?.role === 'assistant') prev.text += `\n\n${text}`
-    else messages.push({ role, text, at })
-    if (role === 'user' && !first) first = text
+    else {
+      // A message taken back (Esc right after sending it, a rewind) stays in the file. The one sent instead follows the
+      // same entry: the first one and its answers are no longer part of the chat.
+      if (role === 'user' && e.parentUuid) {
+        messages.length = Math.min(messages.length, sent.get(e.parentUuid) ?? Infinity)
+        sent.set(e.parentUuid, messages.length)
+      }
+      messages.push({ role, text, at })
+    }
   }
   if (entry && entry.startsWith('sdk')) return null
-  if (!messages.some((m) => m.role === 'user')) return null
+  const first = messages.find((m) => m.role === 'user')?.text
+  if (!first) return null
   return {
-    meta: { engine: 'claude', id, cwd, title: oneLine(title || summary || first || 'Claude Code session'), at: last, messages: messages.length },
+    meta: { engine: 'claude', id, cwd, title: oneLine(title || summary || first), at: last, messages: messages.length },
     messages,
   }
 }

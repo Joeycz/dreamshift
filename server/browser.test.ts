@@ -1335,3 +1335,24 @@ test("live view: closing the watched tab shows the chat's other tab, not the new
   await view.busy;
   assert.deepEqual(attached, ['a1']);
 });
+
+test('live view shortcut: Shift+Z runs redo instead of undo and keeps Shift on keyUp', async () => {
+  const view = new LiveView('default', () => null) as any;
+  const keys: any[] = [];
+  view.client = { closed: false };
+  view.session = 's1';
+  view.cdp = { call: async (method: string, params: any) => (method === 'Input.dispatchKeyEvent' && keys.push(params), {}) };
+  const v = { ws: { readyState: WebSocket.OPEN, send: () => {} }, fit: null };
+  view.viewers.add(v);
+  await view.input(v, { t: 'shortcut', key: 'z', shift: false });
+  await view.input(v, { t: 'shortcut', key: 'z', shift: true });
+  assert.deepEqual(
+    keys.map((k) => [k.type, k.modifiers, k.commands ?? null]),
+    [
+      ['rawKeyDown', 2, ['undo']],
+      ['keyUp', 2, null],
+      ['rawKeyDown', 10, ['redo']],
+      ['keyUp', 10, null],
+    ],
+  );
+});

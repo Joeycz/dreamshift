@@ -184,11 +184,20 @@ Android `OutboxRules.kt`; all three run every case):
   settles it: a message of mine (the same `person` in a team task) with the same text, newer than the newest event the
   chat had when it was sent (`after`, the service's clock); each copy settles one message, oldest first. The request
   goes with its own key, so within the service's 15 minutes (rule 3) a send that did arrive is answered from the
-  service's memory and not run again; after that the copy in the chat is what keeps it from running twice.
+  service's memory and not run again; after that the copy in the chat is what keeps it from running twice. So it goes
+  by itself only when the loaded part of the chat reaches back to when it was sent (`reachesBack`: the loaded run starts
+  at or before `after`, or the whole chat is loaded; an older card a page brings along does not count). After a long
+  turn the copy can be further up: the message then stays "Not sent" for the person to decide (Retry, Edit). The web
+  first loads a page of a chat it holds only the short end of.
 - **Once per connection.** It goes by itself when it is "Not sent", the connection is open, the chat was loaded since
   and no try of it ran on this connection (it failed on it, or an automatic try ran): it waits for the next reconnect,
   so it never loops. A message older than a day (`AUTO_RESEND_MS`) waits for the person's Retry. While it waits the
   chat says "Sends when you are back online" under it.
+- **Never after a newer one.** Once a message I pressed Send on later in the same chat went through (an answer, or its
+  copy in the chat when only the answer was lost) or is on its way, an older "Not sent" one no longer goes by itself
+  (the agent would read it last): it says "Waits for Retry: you wrote again since" and goes with Retry. The time of the
+  press decides, not the time a message reached the service; two that are both lost still go in the order they were
+  pressed. Each window and each device knows only its own messages.
 - **Voice messages** keep their own outbox on the phones (the recording first, then the message), which goes out again
   by the same rule.
 

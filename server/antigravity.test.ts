@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { until } from './testuntil.ts';
+import { randomPort } from './testport.ts';
 import { Acp, BRIDGE, acpErrorMessage, unwrapJsonError, Updates, agySupportsSteer, isAcpSteerBusy, isAcpSteerDeclined, allowPermission, guardedPermission, isReadOnlyPermission, permissionCall, readOnlyPermission, rejectPermission, bridgeServer, parseAgyWarning, parseModels, parseUsage, toolEvent, type AcpPromptResult, type ToolEv } from './antigravity.ts';
 
 test('parseModels reads the id and label lines of agy models', () => {
@@ -345,11 +346,7 @@ test('Acp: the reason of an ended agent cut at 500 keeps a whole emoji', async (
 });
 
 test('the bridge waits for Dreamshift while it restarts: a refused connection and a 503 are tried again', async () => {
-  // A free port with nothing on it yet.
-  const probe = http.createServer();
-  await new Promise<void>((r) => probe.listen(0, '127.0.0.1', () => r()));
-  const port = (probe.address() as { port: number }).port;
-  await new Promise((r) => probe.close(r));
+  const port = randomPort();
   const def = bridgeServer(process.execPath, `http://127.0.0.1:${port}/mcp/task1`, null);
   const child = spawn(def.command, def.args, { stdio: ['pipe', 'pipe', 'inherit'] });
   let out = '';

@@ -294,6 +294,14 @@ test('repeatsAsk: the question or every choice in the text; the repeat hint in t
   assert.equal(ch.cardAsk({ ...ev, multi: true }, false, 'de', true), '_Antworte mit einer oder mehreren Zahlen (z. B. 1, 3) oder schreib._');
 });
 
+test('a card the agent text just asked keeps its numbered choices where no buttons show them', () => {
+  const ev = askEv({ id: 'f', question: 'Which flight should I book?', options: [{ label: 'LH 123 at 9:00' }, { label: 'BA 456 at 11:30' }] });
+  const asked = 'Both arrive in time. Which flight should I book?';
+  assert.equal(ch.outgoingMd(ev, false, 'en', asked)!.text, '1. LH 123 at 9:00\n2. BA 456 at 11:30\n\n_Answer with a number, or write._');
+  assert.equal(ch.outgoingMd(ev, true, 'en', asked)!.text, '_Tap a choice, or write._', 'the buttons show them');
+  assert.equal(ch.outgoingMd(ev, false, 'en', `${asked}\n1. LH 123 at 9:00\n2. BA 456 at 11:30`)!.text, '_Answer with a number, or write._', 'the text listed them');
+});
+
 test('Dreamshift’s own replies in the chat follow the person’s language: a command, a closed question, a login notice', async () => {
   const { saveSettings } = await import('./settings.ts');
   const { chatText } = await import('./logins.ts');
@@ -448,6 +456,21 @@ test("a done card's button picks its next step, also while a question is open", 
     return evs.slice(evs.findIndex((e) => e.id === ask.id)).find((e) => e.kind === 'user');
   });
   assert.equal((said as { text: string }).text, 'Publish the post');
+});
+
+test('a message dictated in the app reaches the messenger and the chat log once its words are ready', async () => {
+  const { _resetVoice, saveVoice } = await import('./voice.ts');
+  const { readChat } = await import('./chatlog.ts');
+  const { callApi } = await import('./tools.ts');
+  const said = 'Book the table for eight';
+  _resetVoice(async () => said);
+  // Send while the dictation is still written down: the reply goes with the recording, without its words.
+  const { id } = saveVoice(Buffer.concat([Buffer.from('RIFF0000WAVEfmt '), Buffer.alloc(28)]), null);
+  await callApi({ person: null, actor: { kind: 'system' } }, 'POST', `/api/tasks/${task.id}/reply`, { text: '', mode: 'continue', voice: id, voiceText: true });
+  await until('the words in the chat', () => store.getEvents(task.id).some((e) => e.kind === 'user' && e.text === said));
+  await settle();
+  assert.equal(sent.filter((m) => m.parts.join('') === `💻 In Dreamshift: ${said}`).length, 1, 'in the messenger, once');
+  assert.equal(readChat(null).filter((e) => e.from === 'person' && e.text === said).length, 1, 'in the chat log, once');
 });
 
 // Last in the file: what the delivered caption starts in the chat reaches no other test's count.

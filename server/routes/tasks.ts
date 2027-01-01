@@ -35,7 +35,7 @@ import { afterCardCommand, explainText, withNote } from '../asks.ts';
 import { askOnCard, stackTextAsks } from '../cardqaflow.ts';
 import { SKIP, waiting } from '../stack.ts';
 import { approveCardCommand, autoBy, log as logMac, macAuto, setMacAuto, setMacNotify, type MacState } from '../macchannel.ts';
-import { addEvent, copyEvents, createTask, eventsVersion, getEvents, getTask, listTasks, tasksFor, tasksVersion, patchEvent, closeOpenDone, reopenDone, bringBackSideChats, leaveArchiveByUndo, undoWith, updateTask, deleteTask, wasAtWork, type ChatEvent, type Command, type CreatedBy, type Task } from '../store.ts';
+import { addEvent, copyEvents, createTask, eventsVersion, getEvents, getTask, listTasks, tasksFor, tasksVersion, patchEvent, closeOpenDone, reopenCards, reopenDone, bringBackSideChats, leaveArchiveByUndo, undoWith, updateTask, deleteTask, wasAtWork, type ChatEvent, type Command, type CreatedBy, type Task } from '../store.ts';
 import { isEmoji, toggleReaction, reactTarget } from '../../web/reactions.ts';
 import { issueKeys, linearIssues } from '../linear.ts';
 import { phonePanel } from '../phonepanel.ts';
@@ -216,7 +216,9 @@ export function archiveSideChats(main: Task) {
  *  do it; only when Back to Bots is the Bot's last activity row, so an Undo of something later brings nothing back. */
 function undoBackToBots(id: string) {
   const last = getEvents(id).findLast((e) => e.kind === 'activity' && !e.hidden);
-  if (last?.kind === 'activity' && last.backToBots) bringBackSideChats(id, last.at, true);
+  if (last?.kind !== 'activity' || !last.backToBots) return;
+  reopenCards(getTask(id)!);
+  bringBackSideChats(id, last.at, true);
 }
 
 /** Undo of a reminder with follow-up work on a scheduled chat (`undo.split`): the chat splitReminder made for it goes

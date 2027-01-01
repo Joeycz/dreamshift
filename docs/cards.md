@@ -142,7 +142,7 @@ up as one **decision stack** instead (the `decisions` tool, `server/tools.ts`; r
   session or another model still knows the approved text; done and withdrawn cards one line each).
   `report_done` is refused while cards wait, run or a pick is not sent yet.
 - **Push:** the chat comes into Needs you once ("2 decisions wait: PR round 2"), not once per card.
-- Archive of a scheduled chat closes its waiting stack, like its open cards.
+- Archive of a scheduled chat closes its waiting stack, like its open cards. Undo and Restore open them again.
 
 ## Questions on a card
 

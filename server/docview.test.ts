@@ -588,6 +588,14 @@ test('number formats: a date with a named month or day, or without all its parts
   assert.deepEqual(['m/d/yy', 'dd.mm.yyyy hh:mm', 'ggge"年"m"月"d"日"'].map((f) => formatNumber(day, f)), ['2026-01-05', '2026-01-05 14:30', '2026-01-05']);
 });
 
+test('number formats: month and weekday names are in the language the format names', () => {
+  const day = 46386; // Wednesday 30 December 2026
+  const shown = ['[$-421]dd\\ mmmm\\ yyyy;@', '[$-id-ID]dddd, dd mmm yyyy', '[$-407]d. mmmm yyyy', '[$-40C]dddd d mmmm yyyy', '[$-C0A]mmmm yyyy', '[$-415]d mmmm yyyy', '[$-415]mmmm yyyy'].map((f) => formatNumber(day, f));
+  assert.deepEqual(shown, ['30 Desember 2026', 'Rabu, 30 Des 2026', '30. Dezember 2026', 'mercredi 30 décembre 2026', 'diciembre 2026', '30 grudnia 2026', 'grudzień 2026']);
+  // English, no language and the system's long date stay as they were.
+  assert.deepEqual(['[$-409]d mmmm yyyy', 'd mmmm yyyy', '[$-F800]dddd, mmmm dd, yyyy'].map((f) => formatNumber(day, f)), ['30 December 2026', '30 December 2026', 'Wednesday, December 30, 2026']);
+});
+
 test('number formats: a gap or a fill is no percent sign, date letter or digit (1,234, not 123,400%)', () => {
   assert.equal(formatNumber(1234, '#,##0_%_);\\(#,##0\\)_%'), '1,234');
   assert.equal(formatNumber(-1234, '#,##0_%_);\\(#,##0\\)_%'), '(1,234)');

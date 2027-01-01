@@ -554,6 +554,7 @@ export const ES_CHAT: Record<string, string> = {
   "Command not run": "Comando no ejecutado",
   "{n} of {count} commands not run": "{n} de {count} comandos no ejecutados",
   "The card was answered without running this command": "Se respondió a la tarjeta sin ejecutar este comando",
+  "Offline: view only. Nothing is sent until Dreamshift is reachable again.": "Sin conexión: solo lectura. No se envía nada hasta que Dreamshift vuelva a ser accesible.",
   "Offline: your reply stays in the box. Send it once Dreamshift is reachable again.": "Sin conexión: tu respuesta se queda en el cuadro. Envíala cuando Dreamshift vuelva a estar disponible.",
   "The chat did not load": "No se pudo cargar el chat",
   "Try again": "Reintentar",
@@ -695,5 +696,6 @@ export const ES_CHAT: Record<string, string> = {
   "Type it in the reply box": "Escríbelo en el campo de texto",
   "Field {n} of {of}": "Campo {n} de {of}",
   "Sends when you are back online": "Se envía cuando vuelvas a estar en línea",
+  "Waits for Retry: you wrote again since": "Espera a «Reintentar»: has vuelto a escribir desde entonces",
   "It did not reach the server (the connection dropped or Dreamshift restarted). It goes out by itself once the connection is back; Retry sends it now.": "No llegó al servidor (se cortó la conexión o Dreamshift se reinició). Se envía solo cuando vuelva la conexión; Reintentar lo envía ahora.",
 };

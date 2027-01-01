@@ -1554,6 +1554,9 @@ type Run = {
    *  once Stop took it (firstUnread): the abort signal cannot say that, since Send now and a drain abort the turn too and
    *  the prompt must still reach the session then. */
   loopMessage?: { file?: string; text: string };
+  /** Dreamshift's own loop: messages it took into its session between tool calls that no model answer followed yet. A
+   *  Stop takes them back out of the session, so they wait as Queued like the messages of any other engine (takeLeft). */
+  loopTaken?: Pushed[];
   /** The silence watchdog ended this turn (turnwatch.ts): how long the engine had sent nothing. Its end is an error. */
   stalled?: number;
   /** When the engine last showed life for the silence watchdog: new or changed `assistant`/`tool` events, streamed
@@ -2063,6 +2066,20 @@ async function deliver(task: Task, ev: ChatEvent, text: string, agentText: strin
     // A session the service stop already ended (park) reads nothing more: the message waits for the restart.
     const run0 = running.get(taskId);
     const run = run0?.parked ? undefined : run0;
+    // A card's answer stays out of a fresh scheduled run that did not put the card up: it waits in `late` and starts
+    // the next turn, in the session that asked.
+    const card = run?.fresh && askId ? openAsks(taskId).find((a) => a.id === askId) : undefined;
+    if (run && card && (!card.freshSession || card.freshSession !== runSessionId(taskId, run))) {
+      const note = markAnswered(taskId, askId, who, by === 'person' ? text : null, ev.id);
+      const owner = isMultiplayer() && task.owner ? getPerson(task.owner) : undefined;
+      const words = await uploadsForSession(task, placeOf(task), owner ?? null, forAgent, incog, [from]);
+      const full = incog ? words : words + note;
+      if (stopped()) return keepUnread(taskId, [{ text: full, evIds: ids }]);
+      if (running.get(taskId) !== run) return void (await startTurn(runTurn(getTask(taskId) ?? task, full, mode, by, askId, false, who, ids)));
+      run.inbox.late.push({ text: full, evIds: ids, askId });
+      for (const id of ids) patchEvent(taskId, id, { queued: true });
+      return;
+    }
     if (run) {
       run.compactOnly = false;
       if (opts.explain !== undefined) {
@@ -2375,7 +2392,7 @@ async function runTurn(task0: Task, text: string, mode: Mode, by: UserBy, askId?
   // own session may be long and cold). Read before markAnswered closes the card. Several fresh runs can each have
   // left their own open card (#1812), so freshCards is a list: pick the one this answer's card belongs to.
   const cards = getTask(task.id)?.freshCards ?? null;
-  const target = cards?.length && (by === 'person' || askId) ? (askId ? openAsks(task.id).find((a) => a.id === askId) : openAsks(task.id).at(-1)) : undefined;
+  const target = cards?.length && (by === 'person' || askId) ? (askId ? getEvents(task.id).find((e): e is AskEv => e.kind === 'ask' && e.id === askId) : openAsks(task.id).at(-1)) : undefined;
   const matchedCard = freshCardFor(cards, target?.freshSession);
   const resumeCard = !!matchedCard;
   // An answer: from the person, or the last command of a card (a system message with the card's id).
@@ -3054,7 +3071,10 @@ function takeLeft(run: Run): Pushed[] {
       : unreadFirst
         ? (run.waited ?? [])
         : [];
-  const left = [...first, ...run.inbox.left(run.firstUuid ?? undefined)];
+  // The own loop's messages taken between tool calls that no answer followed: out of its session, newest first.
+  const taken = run.loopTaken?.splice(0) ?? [];
+  if (run.loopMessage?.file) for (const p of [...taken].reverse()) takeBackMessage(run.loopMessage.file, p.text);
+  const left = [...first, ...taken, ...run.inbox.left(run.firstUuid ?? undefined)];
   // Claude Code reads what it still holds while it shuts down, and saves it in the session: it gives these up first.
   if (run.q) {
     const q = run.q as unknown as { cancelAsyncMessage(uuid: string): Promise<boolean> };
@@ -4645,6 +4665,7 @@ async function runLoopTurn(task: Task, run: Run, provider: Provider, message: st
         if (!canSteer(run.session.now)) return [];
         const next = run.inbox.takeUnsent();
         for (const p of next) markTaken(task.id, p);
+        (run.loopTaken ??= []).push(...next);
         return next.map((p) => p.text);
       },
       contextWindow: window,
@@ -4676,6 +4697,7 @@ async function runLoopTurn(task: Task, run: Run, provider: Provider, message: st
       },
       onAnswer: () => {
         run.outcome.read = true; // it read the message
+        run.loopTaken = undefined; // and the ones it took between tool calls
       },
       onUsage: (u) => {
         loopUsage(task, run.fresh || runJobs.has(task.id) ? 'workflow' : 'task', provider)(u);
@@ -6411,7 +6433,7 @@ async function settleTurn(taskId: string, run: Run) {
     updateTask(taskId, { resumeAt: null });
     addEvent(taskId, { kind: 'status', text: 'Claude Code could not go on from the rewind point; the next turn goes on from the end of the session.' });
   }
-  const startPending = () => runTurn(task, pending.map((p) => p.text).join('\n\n'), run.mode, 'person', undefined, true, undefined, pending.flatMap((p) => p.evIds), false, pending);
+  const startPending = () => runTurn(task, pending.map((p) => p.text).join('\n\n'), run.mode, 'person', pending.find((p) => p.askId)?.askId, true, undefined, pending.flatMap((p) => p.evIds), false, pending);
   if (pending.length && !outcome.aborted && !outcome.error && !outcome.limit) {
     if (queuedLater.length) queuedAfter.set(taskId, queuedLater);
     await startPending();
@@ -7971,10 +7993,14 @@ function interruptForSendNow(taskId: string, run: Run, q: { interrupt(): Promise
 
 /** Hands the messages of a Send now to a session that is between turns: the CLI reads them at once, the held ones stay
  *  queued behind them. The Send now is over then (no interrupt, no watchdog). */
-export function deliverSentNow(run: Pick<Run, 'inbox' | 'sendNow' | 'onStep'>) {
+export function deliverSentNow(run: Pick<Run, 'inbox' | 'sendNow' | 'onStep' | 'fresh'>) {
   run.sendNow = false;
   run.onStep = undefined;
-  for (const p of run.inbox.late.splice(0)) run.inbox.push(p.text, p.evIds, false);
+  // A card's answer that waits for a fresh run stays in `late`.
+  for (const p of run.inbox.late.splice(0)) {
+    if (run.fresh && p.askId) run.inbox.late.push(p);
+    else run.inbox.push(p.text, p.evIds, false);
+  }
   for (const p of run.inbox.held.splice(0)) run.inbox.push(p.text, p.evIds);
 }
 
@@ -8046,6 +8072,8 @@ async function sendNowOne(taskId: string, eventId: string) {
   if (!ev || ev.kind !== 'user' || !ev.queued) return;
   if ((ev as SessionRef).sendingNow) return; // pressed twice (or on two devices): it is on its way already
   const run = running.get(taskId);
+  // A card's answer that waits for a fresh run stays out of it, also by hand.
+  if (run?.fresh && run.inbox.late.some((p) => p.askId && p.evIds.includes(eventId))) return;
   // Held after a failed turn (Task.unread): a new turn reads every held message at once, in order; a turn that does
   // not read them (a slash command) gets them queued.
   const held = getTask(taskId)?.unread ?? [];
@@ -9223,14 +9251,15 @@ export function tick() {
 
 /**
  * "Run now" for one scheduled job (a Bot's routine on the iPhone or the web): starts its run at once, without the gate
- * (the person asked for it), when the task is free. The job's own schedule stays as it is. Returns an error text.
+ * (the person asked for it), also after an error, a Stop or in Later. It refuses while a turn runs or waits (a gate,
+ * placement, the computer, a usage limit). The job's own schedule stays as it is. Returns an error text.
  */
 export function runJobNow(taskId: string, jobId: string): string | null {
   const t = getTask(taskId);
   const job = t?.workflow?.jobs.find((j) => j.id === jobId);
   if (!t || !job) return 'No such scheduled run.';
   if (job.paused && metrics(t.bot).some(g => g.id === jobId)) return 'Resume goal checks before running one.';
-  if (!freeForRun(t) || gating.has(t.id)) return 'It is busy now. Try again when this run has ended.';
+  if (turnHolds(t) || gating.has(t.id) || t.pending === 'limit') return 'It is busy now. Try again when this run has ended.';
   const cur = t.workflow!.jobs;
   // A run its gate already said yes to goes along: its output is not lost, and the run does not start twice.
   const yes = waitingYes(t.id, job);
@@ -9264,7 +9293,9 @@ function quietNight(t: Task, job: WorkflowJob, lastRun: number | undefined, now:
  *  is being placed or waits for room (placeWait) or for their computer (macWait), or a scheduled run or repair that
  *  is just starting (runJobs), is not busy yet, but it holds the task: another scheduled run started then would take
  *  its place or share its turn. */
-const heldNow = (t: Task) => running.has(t.id) || t.busy || !!t.remindAt || isPlacing(t.id) || runJobs.has(t.id) || !!t.macWait;
+const heldNow = (t: Task) => turnHolds(t) || !!t.remindAt;
+/** heldNow without the reminder: Run now starts in Later too, the person asked for it. */
+const turnHolds = (t: Task) => running.has(t.id) || t.busy || isPlacing(t.id) || runJobs.has(t.id) || !!t.macWait;
 const freeForRun = (t: Task) => !heldNow(t) && (t.pending === null || t.pending === 'reply' || t.pending === 'done' || t.pending === 'ask');
 
 /** A due run whose gate said yes while the chat got busy (`gated`): the job stays due at its time with its check marked

@@ -2332,8 +2332,10 @@ export class LiveView {
         if (!s || !['a', 'z', 'y'].includes(m.key)) return;
         const code = `Key${m.key.toUpperCase()}`;
         const vk = m.key.toUpperCase().charCodeAt(0);
-        await this.cdp.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: m.key, code, windowsVirtualKeyCode: vk, modifiers: 2 | (m.shift ? 8 : 0), commands: m.key === 'a' ? ['selectAll'] : m.key === 'z' ? ['undo'] : ['redo'] }, s);
-        return this.cdp.call('Input.dispatchKeyEvent', { type: 'keyUp', key: m.key, code, windowsVirtualKeyCode: vk, modifiers: 2 }, s);
+        const modifiers = 2 | (m.shift ? 8 : 0);
+        const commands = m.key === 'a' ? ['selectAll'] : m.key === 'z' && !m.shift ? ['undo'] : ['redo'];
+        await this.cdp.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: m.key, code, windowsVirtualKeyCode: vk, modifiers, commands }, s);
+        return this.cdp.call('Input.dispatchKeyEvent', { type: 'keyUp', key: m.key, code, windowsVirtualKeyCode: vk, modifiers }, s);
       }
       case 'nav': {
         // Every address bar's rule (web/omnibox.ts addressOrSearch, searching DuckDuckGo here): what the list under the

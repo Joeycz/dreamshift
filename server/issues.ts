@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import { writeFileAtomic } from '../kit/lib/writeatomic.cjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { DATA_DIR, broadcast, eventsLoaded, getEvents, getTask, listTasks, onChange, patchEvent, type ChatEvent, type Task } from './store.ts';
+import { DATA_DIR, broadcast, eventsLoaded, getEvents, getTask, listTasks, onChange, patchEvent, type ChatEvent, type Task, type Todo } from './store.ts';
 import { setAside } from './setaside.ts';
 import { getPerson, isMultiplayer, listPeople, type Person } from './people.ts';
 import { getSettings } from './settings.ts';
@@ -66,7 +66,7 @@ export type Issue = {
    *  status it had there at the last import (`state`), so a run again follows only what changed there. */
   ext?: IssueExt;
   /** A to-do of a done card (report_done's `open_todos`): its task, the card (event id) and its place on it. Ticking
-   *  either side ticks the other (`syncCardTodos`, `pushToCard`). */
+   *  either side ticks the other (`syncCardTodos`, `pushToCards`). */
   card?: { task: string; event: string; i: number };
   activity?: Activity[];
   at: number;
@@ -589,7 +589,7 @@ export function updateIssue(actor: Actor, ref: string, body: Record<string, unkn
   // Also when it goes to someone else: given away and back, a teammate's text would start in its person's name.
   if (changes || remindsWhom(i) !== owner) disarmForOthers(i, meOf(actor.person), byOf(actor));
   save(f);
-  pushToCard(i);
+  pushToCards([i]);
   return i;
 }
 
@@ -625,7 +625,7 @@ export function removeIssue(person: string | null, ref: string) {
   for (const [id, r] of removed) if (now - r.at > UNDO_MS) removed.delete(id);
   removed.set(i.id, { issue: structuredClone(i), by: meOf(person), at: now });
   // A done card's to-do that is deleted is no longer open on its card either (else the card would bring it back).
-  if (i.card) pushToCard({ ...i, status: 'canceled' });
+  if (i.card) pushToCards([{ ...i, status: 'canceled' }]);
 }
 
 /** The removed issue kept for Undo that this person may put back (the server's own copy, not the client's). */
@@ -655,7 +655,7 @@ export function restoreIssue(person: string | null, ref: string | { id?: unknown
   f.issues.push(back);
   save(f);
   removed.delete(id);
-  pushToCard(back);
+  pushToCards([back]);
   return back;
 }
 
@@ -743,11 +743,13 @@ export function removeGroup(actor: Actor, id: string) {
   const index = f.groups.indexOf(g);
   f.groups.splice(index, 1);
   const members: string[] = [];
-  for (const i of f.issues) if (i.group === id) delete i.group, members.push(i.id);
+  const cleared: Issue[] = [];
+  for (const i of f.issues) if (i.group === id) delete i.group, members.push(i.id), cleared.push(i);
   save(f);
   const now = Date.now();
   for (const [k, r] of removedGroups) if (now - r.at > UNDO_MS) removedGroups.delete(k);
   removedGroups.set(id, { group: { ...g }, index, members, by: me, at: now });
+  pushToCards(cleared);
 }
 
 /** Puts a removed group back (Undo), with the same id, colour, key and sharing, at its place in the list; its issues that
@@ -771,7 +773,7 @@ export function restoreGroup(actor: Actor, id: string): Group {
   for (const i of back) i.group = id;
   save(f);
   removedGroups.delete(id);
-  for (const i of back) pushToCard(i);
+  pushToCards(back);
   return made;
 }
 
@@ -877,7 +879,7 @@ export function startedByAgent(person: string | null, ref: string, taskId: strin
   delete i.agentWhenReady; // it started: no longer waits for an agent (no activity line of its own)
   apply(f, i, { agentTask: taskId, assignee: i.assignee && i.assignee !== 'agent' ? i.assignee : meOf(person), status: 'progress' }, meOf(person));
   save(f);
-  pushToCard(i);
+  pushToCards([i]);
 }
 
 const closed = (s: IssueStatus) => s === 'done' || s === 'canceled';
@@ -894,7 +896,7 @@ export function issuesDone(taskId: string) {
   if (!done.length) return;
   save(f);
   // A done card's to-do follows, else the card's open to-do would open the issue again (syncCardTodos).
-  for (const i of done) pushToCard(i);
+  pushToCards(done);
 }
 
 /** Keeps the issues in step with their task: the title of an issue Dreamshift made, Done on Archive, the folder's group,
@@ -934,7 +936,7 @@ export function syncFromTask(task: Task) {
     }
   }
   if (changed) save(f);
-  for (const i of pushed) pushToCard(i);
+  pushToCards(pushed);
 }
 
 /** Merge: the other task goes on with this one's work, so the to-dos this one does go with it (open ones a person
@@ -947,7 +949,7 @@ export function issuesMerged(from: string, into: string) {
   for (const i of moved) apply(f, i, { agentTask: into }, 'taskdesk');
   save(f);
   // A done card's to-do follows, else the next sync writes the merged task back.
-  for (const i of moved) pushToCard(i);
+  pushToCards(moved);
 }
 
 /** The task is gone: an issue Dreamshift made for it goes too; one handed to it goes back to the list, undone. */
@@ -972,7 +974,7 @@ export function taskGone(taskId: string) {
     }
   }
   if (changed) save(f);
-  for (const i of pushed) pushToCard(i);
+  pushToCards(pushed);
 }
 
 /** Bots' companies are groups (one list for both): made once at start, and when a Bot gets a new company. */
@@ -1080,7 +1082,7 @@ export function syncCardTodos(taskId: string): boolean {
   if (!todos.length && !mine.length) return false;
   const owner = meOf(task.owner ?? null);
   const used = new Set<Issue>();
-  const relinked: Issue[] = [];
+  const nextTodos = todos.slice();
   let changed = false;
   todos.forEach((t, idx) => {
     if (!card) return;
@@ -1119,7 +1121,7 @@ export function syncCardTodos(taskId: string): boolean {
       if (!i.group && group) fill.group = group;
       if (Object.keys(fill).length) apply(f, i, fill, 'taskdesk');
       i.card = { task: taskId, event: card.id, i: idx };
-      relinked.push(i);
+      nextTodos[idx] = todoFromIssue(t, i);
       changed = true;
       return;
     }
@@ -1150,18 +1152,33 @@ export function syncCardTodos(taskId: string): boolean {
     changed = true;
   }
   if (changed) save(f);
-  for (const i of relinked) pushToCard(i);
+  // A patch immediately runs this sync again. Give it all the relinked to-dos at once.
+  if (card && nextTodos.some((t, idx) => t !== todos[idx])) patchEvent(taskId, card.id, { todos: nextTodos });
   return changed;
 }
 
-/** An issue of a done card changed here, by anyone who sees it: its to-do on the card follows (ticked when the issue is
- *  done or won't do), else the next `syncCardTodos` would undo a teammate's change. */
-function pushToCard(i: Issue) {
-  const c = i.card;
-  if (!c) return;
-  const ev = getEvents(c.task).find((e): e is DoneEv => e.id === c.event && e.kind === 'done');
-  const t = ev?.todos?.[c.i];
-  if (!ev || !t) return;
+/** A card patch immediately runs syncCardTodos. Apply all changes to the same card at once, or the
+ *  first patch can undo the remaining changes (for example when restoring a removed group). */
+function pushToCards(issues: Issue[]) {
+  const patches = new Map<string, { task: string; event: string; todos: Todo[] }>();
+  for (const i of issues) {
+    const c = i.card;
+    if (!c) continue;
+    const key = `${c.task}:${c.event}`;
+    const patch = patches.get(key);
+    const todos = patch?.todos ?? getEvents(c.task).find((e): e is DoneEv => e.id === c.event && e.kind === 'done')?.todos;
+    const t = todos?.[c.i];
+    if (!todos || !t) continue;
+    const next = todoFromIssue(t, i);
+    if (next === t) continue;
+    const updated = patch ?? { task: c.task, event: c.event, todos: todos.slice() };
+    updated.todos[c.i] = next;
+    patches.set(key, updated);
+  }
+  for (const { task, event, todos } of patches.values()) patchEvent(task, event, { todos });
+}
+
+function todoFromIssue(t: Todo, i: Issue): Todo {
   const done = closed(i.status);
   const next = { ...t, text: i.text };
   if (done && !t.done) Object.assign(next, { done: true, doneAt: i.doneAt ?? Date.now() });
@@ -1173,8 +1190,7 @@ function pushToCard(i: Issue) {
   }
   if (i.remind?.length) next.remind = i.remind;
   else delete next.remind;
-  if (JSON.stringify(next) === JSON.stringify(t)) return;
-  patchEvent(c.task, ev.id, { todos: ev.todos!.map((x, k) => (k === c.i ? next : x)) });
+  return JSON.stringify(next) === JSON.stringify(t) ? t : next;
 }
 
 // ---------- the to-do calls (todos.ts, /api/todos, the phone apps) ----------

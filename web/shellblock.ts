@@ -130,16 +130,31 @@ export function shellTokens(line: string): ShellTok[] {
   // quotes have escapes. Outside quotes a backslash keeps the next character in the word (`it\'s` opens no string).
   const re = /(\s+)|((?<![^\s|;&<>])#.*$)|((?<=\$)'(?:[^'\\]|\\[\s\S]?)*'?|'[^']*'?|"(?:[^"\\]|\\[\s\S]?)*"?)|(\|\||&&|[|;&()]|>>?|<)|(\$\{?\w+\}?)|((?:[^\s|;&<>()'"\\]|\\.?)+)/g;
   let start = true;
+  let assign = false; // inside `NAME=value`: the command comes after it, also when the value is quoted
+  // What comes back after each open `(`: inside a word (`$(…)`, `$((…))`, `=(…)`) the word goes on after its `)`, so
+  // `V=$(git describe) make` still colors make; after a subshell's `)` no command follows.
+  const parens: { start: boolean; assign: boolean }[] = [];
   for (let m = re.exec(line); m; m = re.exec(line)) {
     const [s, ws, com, str, op, v, word] = m;
+    const wasAssign = assign;
+    if (ws || op) assign = false;
     if (ws) out.push({ t: s });
     else if (com) out.push({ t: s, k: "com" });
-    else if (str) (out.push({ t: s, k: "str" }), (start = false));
-    else if (op) (out.push({ t: s, k: "op" }), (start = /^(?:\|\|?|&&?|;)$/.test(s) || (s === "(" && !/[=(]$/.test(out.at(-2)?.t ?? ""))));
-    else if (v) (out.push({ t: s, k: "var" }), (start = false));
+    else if (str) (out.push({ t: s, k: "str" }), (start &&= assign));
+    else if (op === "(") {
+      const inWord = /[$=(]$/.test(out.at(-1)?.t ?? "");
+      parens.push(inWord ? { start, assign: wasAssign } : { start: false, assign: false });
+      out.push({ t: s, k: "op" });
+      start = !/[=(]$/.test(out.at(-2)?.t ?? "");
+    } else if (op === ")") {
+      const back = parens.pop() ?? { start: false, assign: false };
+      out.push({ t: s, k: "op" });
+      (start = back.start), (assign = back.assign);
+    } else if (op) (out.push({ t: s, k: "op" }), (start = /^(?:\|\|?|&&?|;)$/.test(s)));
+    else if (v) (out.push({ t: s, k: "var" }), (start &&= assign));
     else if (word) {
-      if (start && /^(sudo|env|time|exec|nohup)$/.test(word)) out.push({ t: s, k: "sudo" });
-      else if (start && /^\w+=/.test(word)) out.push({ t: s, k: "var" });
+      if (start && (assign || /^\w+=/.test(word))) (out.push({ t: s, k: "var" }), (assign = true));
+      else if (start && /^(sudo|env|time|exec|nohup)$/.test(word)) out.push({ t: s, k: "sudo" });
       else if (start) (out.push({ t: s, k: "cmd" }), (start = /^(?:if|then|else|elif|while|until|do|!|\{)$/.test(word)));
       else out.push({ t: s, k: /^--?[\w-]/.test(word) ? "flag" : undefined });
     }

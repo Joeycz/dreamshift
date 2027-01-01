@@ -765,6 +765,7 @@ export const FR_ONBOARDING: Record<string, string> = {
   "your hosting company": "votre hébergeur",
   "The setup text is on your clipboard, and {name} opened in your browser.": "Le texte de configuration est dans votre presse-papiers, et {name} s’est ouvert dans votre navigateur.",
   "The setup text is on your clipboard.": "Le texte de configuration est dans votre presse-papiers.",
+  "The browser did not let Dreamshift copy. Select the text and copy it yourself, or try again.": "Le navigateur n’a pas autorisé la copie. Sélectionnez le texte et copiez-le vous-même, ou réessayez.",
   "That did not work. Copy the invite link again.": "Cela n’a pas fonctionné. Copiez de nouveau le lien d’invitation.",
   "Copied. Paste it into Claude Code, Codex or another AI agent.": "Copié. Collez-le dans Claude Code, Codex ou un autre agent IA.",
   "Any of these works. The first one fits you best.": "Toutes ces options fonctionnent. La première vous convient le mieux.",

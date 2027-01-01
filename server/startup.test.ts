@@ -7,10 +7,9 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomPort } from './testport.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-/** Below 32768: from there on Linux gives out ports to every connection and listen(0) of the tests running beside this one. */
-const randomPort = () => 20000 + Math.floor(Math.random() * 12_000);
 
 test('startup gives old tasks to the first admin when people.json exists', async () => {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'td-startup-'));

@@ -4,12 +4,10 @@ import { applyDueFields } from './duefields.ts';
 // reminders: a timer every 30 s sends a push to the person's phones for every reminder that is due (push.ts
 // `notifyTodo`), and the open apps get a `todo-due` message. The rules of when and what are pure in web/todos.ts
 // (tested in todos.test.ts).
-import { getEvents, listTasks, patchEvent, type ChatEvent, type Task } from './store.ts';
 import { isMultiplayer, listPeople } from './people.ts';
 import { dueZone, personZone } from './cronzone.ts';
 import { dueFires, pastFires, remindLabel, type Fire } from '../web/todos.ts';
 import { addGroup as addIssueGroup, addIssue, allGroups, allIssues, findIssue, issueZone, listIssues, meOf, myTodos, remindsWhom, removeGroup as removeIssueGroup, removeIssue, resetIssuesCache, saveFired, text, updateGroup as updateIssueGroup, updateIssue, type Actor, type Group, type Issue } from './issues.ts';
-import { doneReportOf } from '../shared/items/chatitem.ts';
 
 // The to-dos are issues now (server/issues.ts): "my to-dos" are the issues a person does themselves. These calls keep
 // the to-do API (/api/todos, the phone apps, the agents' `api` calls) as it was.
@@ -55,13 +53,9 @@ export function updateGroup(actor: Actor, id: string, body: Record<string, unkno
   return updateIssueGroup(actor, id, body);
 }
 
-/** Removes a group; its issues stay, without a group (also the card to-dos that had it). */
+/** Removes a group; its issues stay, without a group (also the card to-dos that had it, via `issues.removeGroup`). */
 export function removeGroup(actor: Actor, id: string) {
   removeIssueGroup(actor, id);
-  for (const task of tasksOf(actor.person)) {
-    const card = doneCard(task.id);
-    if (card?.todos?.some((t) => t.group === id)) patchEvent(task.id, card.id, { todos: card.todos.map((t) => (t.group === id ? { ...t, group: undefined } : t)) });
-  }
 }
 
 /** A group's id from its id or name (the card to-dos' group field). `names`: an unknown one's error lists the person's
@@ -98,10 +92,6 @@ function rearm<T extends { due?: string | null; remind?: number[]; fired?: strin
 }
 
 // ---------- card to-dos ----------
-
-type Done = Extract<ChatEvent, { kind: 'done' }>;
-const doneCard = (taskId: string): Done | undefined => doneReportOf(getEvents(taskId));
-const tasksOf = (person: string | null): Task[] => listTasks().filter((t) => person === null || t.owner === person);
 
 /** The fields of a done card's to-do that the editors change (due, remind, group, text); used by the `todo` action. */
 export function cardTodoFields(person: string | null, current: { due?: string | null; remind?: number[]; fired?: string[] }, body: Record<string, unknown>, o: { names?: boolean } = {}): Record<string, unknown> {

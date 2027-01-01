@@ -443,7 +443,7 @@ export type TodoFields = { text?: string; notes?: string; group?: string | null;
 /** 'coordinator': the removed Coordinator session wrote it (old chats only). */
 export type UserBy = 'person' | 'orchestrator' | 'system' | 'coordinator';
 /** Where a user message sits in the Claude Code session (server/store.ts): set once it went in; `queued` while the agent has not read it. */
-export type SessionRef = { uuid?: string; parentUuid?: string | null; sessionId?: string; queued?: boolean; /** Send now was pressed: the agent's step is stopping, it reads this at once */ sendingNow?: boolean; /** web only: shown at once, the service does not have it yet */ local?: true; /** web only, with `local`: `sending` its call runs (tries again by the request rule, connection.ts), `sent` the service answered OK (its copy is on the way), `failed` it did not get through (Retry) (unsent.ts) */ sendState?: 'sending' | 'sent' | 'failed'; /** web only, with `failed`: the outbox sends it again by itself once the connection is back (outbox.ts) */ resendsLater?: true };
+export type SessionRef = { uuid?: string; parentUuid?: string | null; sessionId?: string; queued?: boolean; /** Send now was pressed: the agent's step is stopping, it reads this at once */ sendingNow?: boolean; /** web only: shown at once, the service does not have it yet */ local?: true; /** web only, with `local`: `sending` its call runs (tries again by the request rule, connection.ts), `sent` the service answered OK (its copy is on the way), `failed` it did not get through (Retry) (unsent.ts) */ sendState?: 'sending' | 'sent' | 'failed'; /** web only, with `failed`: the outbox sends it again by itself once the connection is back (outbox.ts) */ resendsLater?: true; /** web only, with `failed`: a newer message of mine went through, so only Retry sends it (outbox.ts) */ overtaken?: true };
 export type Act = 'split' | 'kept' | 'merge' | 'closed' | 'account' | 'provider' | 'clear' | 'place' | 'schedule' | 'unschedule' | 'remind' | 'unremind' | 'reminded' | 'archive' | 'unarchive' | 'reply' | 'stop' | 'resume' | 'rename' | 'access' | 'report' | 'priority' | 'page' | 'widget' | 'import' | 'clipboard' | 'overlap';
 /** One field of a card's form (ask_user `fields`). */
 export type CardField = { label: string; placeholder?: string; value?: string; kind?: 'long' | 'code' };
@@ -479,7 +479,14 @@ export type ChatEvent = { id: string; at: number; hidden?: 'rewound' | 'cancelle
  * that would have to be synced later. Reads still go out. Same rule on the iPhone (Store.offline, API.viewOnly).
  */
 let viewOnly = false;
-export const VIEW_ONLY = "Offline: view only. Nothing is sent until Dreamshift is reachable again.";
+/** Why a change is refused, in the app's language. */
+export const viewOnlyText = () => tr('Offline: view only. Nothing is sent until Dreamshift is reachable again.');
+/** The refusal. Code knows it by this class, never by its words: they change with the language. */
+export class ViewOnlyError extends Error {
+  constructor() {
+    super(viewOnlyText());
+  }
+}
 const viewOnlyListeners = new Set<(v: boolean) => void>();
 export function setViewOnly(v: boolean) {
   if (viewOnly === v) return;
@@ -527,7 +534,7 @@ export type StackCloseReply = { ok: true; already?: boolean; reopened?: boolean;
 export type StackAskReply = { ok: true; question?: CardQuestion; decided?: true; card?: StackCard; stack?: StackSnapshot };
 
 async function call<T>(method: string, url: string, body?: unknown, timeoutMs?: number, key?: string): Promise<T> {
-  if (method !== 'GET' && viewOnly) throw new Error(VIEW_ONLY);
+  if (method !== 'GET' && viewOnly) throw new ViewOnlyError();
   // Coalesce identical concurrent GET requests (e.g. startup calls to /api/settings, /api/setup, /api/account)
   // so they share one HTTP round-trip instead of saturating the browser's connection pool.
   if (method === 'GET' && !body && !timeoutMs) {
@@ -814,7 +821,7 @@ const enc = (text: string): string => encodeURIComponent(text.toWellFormed());
 export const CLEANUP_TIMEOUT_MS = 10_000;
 
 async function voice(wav: Blob, draft?: { before: string; after: string }): Promise<{ id: string; seconds: number }> {
-  if (viewOnly) throw new Error(VIEW_ONLY);
+  if (viewOnly) throw new ViewOnlyError();
   // Dictation into a box: the box's text around the cursor goes along for the clean-up.
   const q = new URLSearchParams({ lang: 'auto' });
   if (draft?.before.trim()) q.set('before', fitQuery(draft.before, 'end'));
@@ -871,7 +878,7 @@ export type SpeechStatus = {
 /** A test recording through the person's speech engine (Settings › Voice). */
 export type SpeechTestResult = { raw: string; text: string; ms: number; cleanupMs: number; engine: string; language?: string };
 async function speechTest(wav: Blob): Promise<SpeechTestResult> {
-  if (viewOnly) throw new Error(VIEW_ONLY);
+  if (viewOnly) throw new ViewOnlyError();
   const res = await fetch('/api/speech/test', { method: 'POST', headers: { 'x-taskdesk': '1', 'content-type': 'audio/wav' }, body: wav });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
@@ -882,7 +889,7 @@ async function speechTest(wav: Blob): Promise<SpeechTestResult> {
 export type SharedSound = { id: string; name: string; by?: string; at: number; mine: boolean; /** the one who added it, or an admin */ removable?: boolean };
 
 async function addSound(file: File): Promise<SharedSound> {
-  if (viewOnly) throw new Error(VIEW_ONLY);
+  if (viewOnly) throw new ViewOnlyError();
   const res = await fetch(`/api/sounds?name=${encodeURIComponent(file.name || 'sound')}`, { method: 'POST', headers: { 'x-taskdesk': '1', 'content-type': 'application/octet-stream' }, body: file });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
@@ -897,7 +904,7 @@ async function soundBytes(id: string): Promise<ArrayBuffer> {
 }
 
 async function upload(file: File): Promise<Upload> {
-  if (viewOnly) throw new Error(VIEW_ONLY);
+  if (viewOnly) throw new ViewOnlyError();
   const res = await fetch(`/api/upload?name=${encodeURIComponent(file.name || 'pasted.png')}`, { method: 'POST', headers: { 'x-taskdesk': '1' }, body: file });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, data?.error ?? `HTTP ${res.status}`);

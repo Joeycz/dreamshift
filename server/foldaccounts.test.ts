@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CODEX = { id: 'codex', kind: 'codex', name: 'OpenAI Codex', models: [''] };
 
-test('foldAccounts: one Codex with its accounts, ready while one is, limited only while all are', () => {
+test('foldAccounts: one Codex with its accounts, ready while one is, limited once every ready account is', () => {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'td-fold-'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'td-fold-home-'));
   fs.writeFileSync(path.join(data, 'providers.json'), JSON.stringify([CODEX, { ...CODEX, id: 'codex-2', name: 'Codex 2' }, { ...CODEX, id: 'codex-3', name: 'Codex 3' }]));
@@ -23,8 +23,9 @@ test('foldAccounts: one Codex with its accounts, ready while one is, limited onl
     const usage = (pct) => [{ label: '5-hour', pct }];
     const a = foldAccounts([claude, st('codex', { ready: false }), st('codex-2', { ready: true, limitedUntil: 99, usage: usage(100) }), st('codex-3', { ready: true, usage: usage(20) })], null);
     const b = foldAccounts([claude, st('codex', { ready: true, limitedUntil: 50 }), st('codex-2', { ready: true, limitedUntil: 99 }), st('codex-3', { ready: true, limitedUntil: 70 })], null);
+    const d = foldAccounts([claude, st('codex', { ready: false }), st('codex-2', { ready: true, limitedUntil: 99 }), st('codex-3', { ready: true, limitedUntil: 70 })], null);
     const c = a.find((p) => p.id === 'codex');
-    console.log(JSON.stringify({ ids: a.map((p) => p.id), accountIds: c.accountIds, ready: c.ready, status: c.status, usage: c.usage, limited: c.limitedUntil ?? null, allLimited: b.find((p) => p.id === 'codex').limitedUntil }));
+    console.log(JSON.stringify({ ids: a.map((p) => p.id), accountIds: c.accountIds, ready: c.ready, status: c.status, usage: c.usage, limited: c.limitedUntil ?? null, allLimited: b.find((p) => p.id === 'codex').limitedUntil, readyLimited: d.find((p) => p.id === 'codex').limitedUntil ?? null }));
   `;
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^TASKDESK_/.test(k)));
   const r = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', code], { cwd: here, env: { ...clean, HOME: home, TASKDESK_MODE: 'server', TASKDESK_DATA: data, TASKDESK_ACCOUNT_USAGE: 'off' } as NodeJS.ProcessEnv, encoding: 'utf8' });
@@ -41,6 +42,8 @@ test('foldAccounts: one Codex with its accounts, ready while one is, limited onl
   assert.deepEqual(out.usage, [{ label: '5-hour', pct: 20 }]);
   assert.equal(out.limited, null);
   assert.equal(out.allLimited, 50);
+  // A signed-out account does not keep the agent from reading as limited when every signed-in one is.
+  assert.equal(out.readyLimited, 70);
 });
 
 test('foldAccounts: duplicate reported email on a second account is marked not ready', () => {

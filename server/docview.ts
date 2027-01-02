@@ -963,9 +963,9 @@ function sheetHtml(t: XmlNode, targets: ReturnType<typeof rels>, shared: string[
       const style = styles[Number(c.attrs.s ?? 0)];
       let text = '';
       let num = false;
-      if (type === 's') text = formatCellText(shared[Number(v)] ?? '', style?.fmt);
+      if (type === 's') text = v.trim() !== '' ? formatCellText(shared[Number(v)] ?? '', style?.fmt) : '';
       else if (type === 'inlineStr') text = formatCellText(textOf(child(c, 'is') ?? c), style?.fmt);
-      else if (type === 'b') text = isOn(v) ? 'TRUE' : 'FALSE';
+      else if (type === 'b') text = v.trim() !== '' ? (isOn(v) ? 'TRUE' : 'FALSE') : '';
       else if (type === 'str') text = formatCellText(excelText(v), style?.fmt);
       else if (type === 'e') text = v;
       else if (type === 'd') text = v.replace('T', ' ').replace(/(\.000)?Z?$/, '');

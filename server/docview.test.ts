@@ -546,6 +546,17 @@ test('xlsx: a formula without a cached result keeps its cell and extends the gri
   assert.match(html, /<tr><th>70<\/th>(?:<td><\/td>){26}<td data-f="1\+2"><\/td>/);
 });
 
+test('xlsx: empty shared-string and boolean cells stay blank instead of showing shared[0] or FALSE', () => {
+  const buf = zip({
+    'xl/workbook.xml': `<workbook xmlns:r="${R}"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': `<Relationships><Relationship Id="rId1" Type="${R}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${R}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`,
+    'xl/sharedStrings.xml': '<sst><si><t>Header</t></si></sst>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><f>IF(0,"x","")</f></c><c r="C1" t="s"/><c r="D1" t="b"><f>A1=""</f></c><c r="E1" t="b"><v>0</v></c></row></sheetData></worksheet>',
+  });
+  const html = xlsxPage('empty.xlsx', buf, '');
+  assert.match(html, /<tr><th>1<\/th><td>Header<\/td><td data-f="IF\(0,&quot;x&quot;,&quot;&quot;\)"><\/td><td><\/td><td data-f="A1=&quot;&quot;"><\/td><td>FALSE<\/td>/);
+});
+
 test('xlsx: a filled-down formula shows in every cell, not only where Excel wrote it out (#7541)', () => {
   const buf = zip({
     'xl/workbook.xml': `<workbook xmlns:r="${R}"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`,

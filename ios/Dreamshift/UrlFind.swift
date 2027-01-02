@@ -10,7 +10,7 @@ enum UrlFind {
     /// U+0085 is no space here, as in JavaScript's `\s` (ICU's `\s` takes it).
     static func char(_ not: String = "") -> String { #"(?:\u0085|(?![\s\p{Cf}"# + not + #"])(?:[!-~]|\P{P}))"# }
 
-    private static let afterHost = try! NSRegularExpression(pattern: #"^([a-z][\w+.-]*://[^/?#']*)'.*$"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let afterHost = try! NSRegularExpression(pattern: #"^((?:[a-z][\w+.-]*://|www\.)[^/?#']*)'.*$"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
 
     /// An address without the signs after it that are not part of it: the `.,;:!?` that end a sentence, a quote, the
     /// `*` and backtick around it, a `)` or `]` without its opening one, and an apostrophe right after the host with all

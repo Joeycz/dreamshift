@@ -15,7 +15,7 @@ object UrlFind {
      */
     fun char(not: String = ""): String = """(?:(?![${JsSpace.CLASS}\p{Cf}$not])(?:[!-~]|\P{P}))"""
 
-    private val AFTER_HOST = Regex("""^([a-z][\w+.-]*://[^/?#']*)'.*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val AFTER_HOST = Regex("""^((?:[a-z][\w+.-]*://|www\.)[^/?#']*)'.*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private const val ENDS = ".,;:!?'\"*`"
 
     /**

@@ -27,7 +27,7 @@ export const urlChar = (not = '') => String.raw`(?:(?![\s\p{Cf}${not}])(?:[!-~]|
  *  `…/Schindler's_List`). `md` (the chat's Markdown and the messenger texts) also drops `_` and `~`, as marked's GFM
  *  autolinks do; plain text keeps them, a sign-in or meeting link's token may end in `_`. */
 export function urlEnd(url: string, md = false): string {
-  url = url.replace(/^([a-z][\w+.-]*:\/\/[^/?#']*)'.*$/is, '$1');
+  url = url.replace(/^((?:[a-z][\w+.-]*:\/\/|www\.)[^/?#']*)'.*$/is, '$1');
   const end = md ? /[.,;:!?'"*`_~]$/ : /[.,;:!?'"*`]$/;
   const open = (close: string) => (close === ')' ? '(' : '[');
   for (;;) {

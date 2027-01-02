@@ -23,6 +23,7 @@ const AGENTS: Record<string, AgentSignIn> = {
   'grok-build': { page: at('accounts.x.ai', '/oauth2/'), direct: true },
   cursor: { page: at('cursor.com', '/loginDeepControl'), direct: true },
   devin: { page: at('app.devin.ai', '/auth/cli/'), direct: true },
+  'muse-code': { page: (u) => u.hostname === 'auth.meta.com' && u.pathname === '/oauth/device/' && u.searchParams.has('code'), direct: true },
   // Builder ID and a company login (awsapps.com), Google and GitHub (app.kiro.dev). Always with its code: the company's
   // start URL the person types shows in the output too.
   kiro: { page: (u) => /[?&]user_code=/.test(u.href) && (u.hostname.endsWith('.awsapps.com') || at('app.kiro.dev', '/account/device')(u)) },

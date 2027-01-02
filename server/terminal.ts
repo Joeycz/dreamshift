@@ -31,6 +31,8 @@ type Term = {
   // Only for a terminal newly opened by the phone, never a web or provider sign-in terminal.
   phone?: { token: string; secret: boolean; hide: boolean };
   exitCode: number | null;
+  /** killTerminal asked it to end */
+  killed?: boolean;
   sockets: Set<WebSocket>;
   /** Runs out while no client is attached: then the terminal is killed. */
   idle: NodeJS.Timeout | null;
@@ -119,8 +121,10 @@ export function openTerminal(opts: {
     term.seen = term.sockets.size > 0 ? term.buffer.length : Math.max(0, term.seen - (all.length - term.buffer.length));
     for (const s of term.sockets) s.send(JSON.stringify({ type: 'data', data: d }));
   });
-  proc.onExit(({ exitCode }) => {
+  proc.onExit(({ exitCode: code, signal }) => {
     releasePty(proc);
+    // A killed command reports 0 and its signal: never the success a sign-in's onExit waits for.
+    const exitCode = code || (signal ? 128 + signal : term.killed ? 129 : 0);
     term.exitCode = exitCode;
     armIdle(term);
     const note = `\r\n\x1b[2m[exited with code ${exitCode}]\x1b[0m\r\n`;
@@ -236,6 +240,7 @@ export function killTerminal(id: string) {
   if (!term || term.exitCode !== null) return;
   if (term.idle) clearTimeout(term.idle);
   term.idle = null;
+  term.killed = true;
   // Another user's processes: only the wrapper can end them (the whole unit).
   if (term.unit) stopRunAs(term.unit).catch((e) => console.error(String(e)));
   term.proc.kill();

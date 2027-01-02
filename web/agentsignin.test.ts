@@ -7,6 +7,7 @@ const CASES: [agent: string, output: string, url: string][] = [
   ['grok-build', 'To sign in, open this URL in your browser:\r\n  https://accounts.x.ai/oauth2/device?user_code=AAAA-1111\r\n', 'https://accounts.x.ai/oauth2/device?user_code=AAAA-1111'],
   ['cursor', "If your browser didn't open, use this link:\r\nhttps://cursor.com/loginDeepControl?challenge=x&uuid=y&mode=login\r\n", 'https://cursor.com/loginDeepControl?challenge=x&uuid=y&mode=login'],
   ['devin', 'Visit \x1b]8;;https://app.devin.ai/auth/cli/continue?state=x\x1b\\https://app.devin.ai/auth/cli/continue?state=x\x1b]8;;\x1b\\ to sign in, then copy the code and paste it below.\r\n', 'https://app.devin.ai/auth/cli/continue?state=x'],
+  ['muse-code', 'Open this page to sign in:\r\n  https://auth.meta.com/oauth/device/?code=AAAA-BBBB\r\nconfirm this code matches:\r\n  AAAA-BBBB\r\n', 'https://auth.meta.com/oauth/device/?code=AAAA-BBBB'],
   ['kiro', 'Open this URL: https://view.awsapps.com/start/#/device?user_code=AAAA-BBBB\r\n', 'https://view.awsapps.com/start/#/device?user_code=AAAA-BBBB'],
   ['kiro', 'Open this URL: https://app.kiro.dev/account/device?user_code=AAAA-BBBB&login_provider=Google\r\n', 'https://app.kiro.dev/account/device?user_code=AAAA-BBBB&login_provider=Google'],
   ['opencode', '●  https://opencode.ai/console/device?user_code=AAAA-BBBB&client_id=opencode-cli\r\n', 'https://opencode.ai/console/device?user_code=AAAA-BBBB&client_id=opencode-cli'],
@@ -35,13 +36,16 @@ test('other links never open: terms, docs, a typed start address, another host, 
   none('github-copilot-cli', 'https://github.com/features/copilot');
   none('cursor', 'https://cursor.com.example.org/loginDeepControl');
   none('cursor', 'http://cursor.com/loginDeepControl');
+  none('muse-code', 'https://auth.meta.com/oauth/device/');
+  none('muse-code', 'https://auth.meta.com/oauth/device-other/?code=AAAA-BBBB');
+  none('muse-code', 'https://dev.meta.ai/docs/muse-code');
   none('goose', 'https://openrouter.ai/auth?callback_url=http%3A%2F%2Flocalhost%3A3000');
   none('grok-build', 'https://github.com/login/device');
   assert.equal(agentSignIn(undefined, 'https://github.com/login/device\n'), null);
 });
 
 test('a tab is reserved only for an agent that prints its link at once; its own chat needs fresh checks', () => {
-  assert.deepEqual(['grok-build', 'cursor', 'devin', 'kiro', 'opencode', 'goose'].map(opensAtOnce), [true, true, true, false, false, false]);
+  assert.deepEqual(['grok-build', 'cursor', 'devin', 'muse-code', 'kiro', 'opencode', 'goose'].map(opensAtOnce), [true, true, true, true, false, false, false]);
   assert.deepEqual(['gemini', 'github-copilot-cli', 'qwen-code', 'kiro', 'grok-build'].map(staysOpen), [true, true, true, false, false]);
 });
 
@@ -72,8 +76,9 @@ test('a sign-in opens its page once; ended before that, its blank tab closes', (
     // Asks first: no blank tab, the page opens from the output.
     const kiro = signInPage('kiro');
     assert.equal(tabs.length, 2);
-    kiro.see(CASES[3][1]);
-    assert.equal(opened[2], CASES[3][2]);
+    const [, output, url] = CASES.find(([agent]) => agent === 'kiro')!;
+    kiro.see(output);
+    assert.equal(opened[2], url);
     const acp = (agent: string, ready = false) => ({ id: agent, kind: 'acp', agent, ready });
     assert.equal(agentTerm(acp('gemini'), true).watch, 'gemini');
     assert.equal(agentTerm(acp('gemini', true), true).watch, undefined);

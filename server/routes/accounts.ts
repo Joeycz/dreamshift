@@ -196,7 +196,8 @@ async function findExistingEmailAccount(
 /** Sign-ins of these kinds go into the sign-in log (authevents.ts); a key of an open-model provider does not. */
 const LOGGED_KINDS = new Set(['claude', 'codex', 'antigravity', 'acp']);
 
-function completedLogin(p: Provider, person: string | null | undefined, how: string, verifiedThrough = 0) {
+/** `seen`: the status that just showed this sign-in (noticeSignIn), so the agent is not asked a second time. */
+function completedLogin(p: Provider, person: string | null | undefined, how: string, verifiedThrough = 0, seen?: ProviderStatus) {
   // Logged once the duplicate check below passed: a sign-in it undoes (an email of another account) is no sign-in.
   let dropped = false;
   let logged = false;
@@ -208,8 +209,10 @@ function completedLogin(p: Provider, person: string | null | undefined, how: str
   if (verifiedThrough > 0) confirmGoogleVerification(p, person ?? null, verifiedThrough);
   if (p.kind === 'antigravity') invalidateAgyFresh(person, p.id);
   refreshSignInModels(p, person);
-  if (p.kind === 'acp' && p.agent) forgetProbe(p.agent);
-  void providerStatus(p, person).then(async (st) => {
+  // One sign-in, however many terminals were opened for it.
+  for (const l of openSignIns(p, person)) l.open = false;
+  if (p.kind === 'acp' && p.agent && !seen) forgetProbe(p.agent);
+  void (seen ? Promise.resolve(seen) : providerStatus(p, person)).then(async (st) => {
     if (st.ready && st.email && (p.kind === 'codex' || p.kind === 'antigravity')) {
       const other = await findExistingEmailAccount(p.kind, st.email, person, p.id, { includeManual: false });
       if (other) {
@@ -444,6 +447,21 @@ export async function finishOpenRouter(person: string | null, flow: { provider: 
  *  answer on GET /api/providers/<id>/login/<terminal> (the phone apps follow them there), and only to that person. */
 const providerLogins = new Map<string, { person: string | null; provider: string; kind: string }>();
 
+/** An agent's sign-ins that are not complete yet. `signedOut`: a check said so since the sign-in began, so the next one
+ *  that finds the agent ready saw this sign-in work; without it (signing in again) only the command's own end says that. */
+type AgentSignIn = { person: string | null; provider: string; kind: string; open: boolean; signedOut: boolean };
+const agentSignIns = new Set<AgentSignIn>();
+const openSignIns = (p: Provider, person: string | null | undefined) => [...agentSignIns].filter((l) => l.open && l.provider === p.id && l.person === (person ?? null));
+
+/** An agent whose sign-in command is its own chat (Copilot, Gemini CLI, Qwen Code) never ends with exit 0: the fresh
+ *  check that finds the person's own sign-in completes it (log entry, waiting chats go on). Once per sign-in. */
+function noticeSignIn(p: Provider, person: string | null | undefined, st: ProviderStatus) {
+  if (p.kind !== 'acp') return;
+  const mine = openSignIns(p, person);
+  if (!st.ready || st.sharedFrom) for (const l of mine) l.signedOut = true;
+  else if (mine.some((l) => l.signedOut)) completedLogin(p, person, 'terminal', 0, st);
+}
+
 /** Register the requester before returning the id so their terminal socket can attach. */
 export function openAccountTerminal(ctx: Ctx, options: Parameters<typeof openTerminal>[0]): string {
   const id = openTerminal({ ...options, person: !byAgent(ctx) });
@@ -625,7 +643,9 @@ export function register(router: Router) {
       const p = listProviders().find((x) => x.id === parts[2]);
       if (!p) return json(res, 404, { error: 'No such provider' });
       const refresh = url.searchParams.get('refresh') === '1';
-      return json(res, 200, withLimit(await providerStatus(p, ctx.person, { cached: !refresh, refresh }), ctx.person));
+      const st = await providerStatus(p, ctx.person, { cached: !refresh, refresh });
+      if (refresh) noticeSignIn(p, ctx.person, st);
+      return json(res, 200, withLimit(st, ctx.person));
     }
     // A one-off priority takes precedence over Automatic until that account runs out. Keep both saved orders intact.
     if (parts[1] === 'providers' && parts[2] === 'in-use' && parts.length === 3 && method === 'POST') {
@@ -922,19 +942,22 @@ export function register(router: Router) {
             duplicateNotices.delete(loginKey(ctx.person, p.id));
             recentLogins.set(loginKey(ctx.person, p.id), Date.now());
           }
+          const login: AgentSignIn = { person: ctx.person ?? null, provider: p.id, kind: p.kind, open: true, signedOut: !st.ready || !!st.sharedFrom };
+          if (p.kind === 'acp') agentSignIns.add(login);
           const terminalId = openAccountTerminal(ctx, {
             cwd: who ? personHome(who) : os.homedir(),
             command,
             ...(account ? { account } : {}),
             onExit: (code, output) => {
-              if (code === 0) completedLogin(p, ctx.person, 'terminal', p.kind === 'antigravity' && antigravityVerifiedOutput(output) ? Date.now() : 0);
+              // An agent's sign-in that a check noticed already is complete.
+              if (code === 0 && login.open) completedLogin(p, ctx.person, 'terminal', p.kind === 'antigravity' && antigravityVerifiedOutput(output) ? Date.now() : 0);
               // An agent's own chat left with ^C may have signed in before: the next check asks the agent again.
               else if (p.kind === 'acp' && p.agent) (forgetProbe(p.agent, ctx.person), invalidateProviderStatus(p.id));
             },
           });
           // The phone apps follow it on GET …/login/<terminalId>; long past any sign-in, it is forgotten.
-          providerLogins.set(terminalId, { person: ctx.person ?? null, provider: p.id, kind: p.kind });
-          setTimeout(() => providerLogins.delete(terminalId), 2 * 60 * 60_000).unref();
+          providerLogins.set(terminalId, login);
+          setTimeout(() => (providerLogins.delete(terminalId), agentSignIns.delete(login)), 2 * 60 * 60_000).unref();
           return json(res, 200, { terminalId });
         }
         if (parts[3] !== undefined) return json(res, 404, { error: 'Not found' });

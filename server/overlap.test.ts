@@ -265,6 +265,29 @@ test('separate HTTPS and SSH clones of the same origin match, without exposing c
   assert.deepEqual(o.peersOf(b.id).map((t) => t.id), [a.id]);
 });
 
+test('origin matching normalizes host/path case and default ssh/git ports while keeping custom ports distinct', () => {
+  archiveAll();
+  o.resetOverlap();
+  const clone = (name: string, remote: string, owner: string) => {
+    const root = path.join(dir, name);
+    fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.git', 'config'), `[remote "origin"]\n  url = ${remote}\n`);
+    const t = chat(name, owner, root);
+    edit(t.id, path.join(root, 'login.ts'));
+    return t;
+  };
+  const httpsMixed = clone('norm-https', 'https://Example.COM/Team/Site.GIT', 'ann');
+  const sshDefault = clone('norm-ssh22', 'ssh://git@Example.COM:22/team/site.git', 'bob');
+  const gitDefault = clone('norm-git9418', 'git://Example.com:9418/Team/Site', 'bob');
+  const sshCustom = clone('norm-ssh2222', 'ssh://git@example.com:2222/team/site.git', 'bob');
+  assert.equal(o.liveOf(httpsMixed).repo, 'remote:example.com/team/site');
+  assert.equal(o.liveOf(sshDefault).repo, 'remote:example.com/team/site');
+  assert.equal(o.liveOf(gitDefault).repo, 'remote:example.com/team/site');
+  assert.equal(o.liveOf(sshCustom).repo, 'remote:example.com:2222/team/site');
+  assert.equal(o.checkOverlaps(), 3);
+  assert.equal(rows(sshCustom.id).length, 0);
+});
+
 test('one alert for a title followed by the same file, and a working HTTP agent hears it once', async () => {
   archiveAll();
   o.resetOverlap();

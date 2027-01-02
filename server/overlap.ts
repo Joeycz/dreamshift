@@ -222,6 +222,8 @@ export function tellNote(from: Live, to: Live, text: string, nameOf: (id: string
 
 // ---- The live state ----
 
+const DEFAULT_PORTS: Record<string, string> = { 'http:': '80', 'https:': '443', 'ssh:': '22', 'git:': '9418' };
+
 // Two teammates usually have separate clones. Match network origins across SSH and HTTPS without
 // sharing credentials or displaying the remote URL. Unrecognised or local origins keep their own git dir.
 function repositoryKeys() {
@@ -240,9 +242,11 @@ function repositoryKeys() {
     if (url) {
       try {
         const remote = new URL(url.replace(/^([^/:]+@)?([\w.-]+):(?=[^/])/, 'ssh://$2/'));
-        const slug = remote.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+        const slug = remote.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').toLowerCase();
         if (/^(https?|ssh|git):$/.test(remote.protocol) && remote.hostname && slug) {
-          key = `remote:${remote.host}/${slug}`;
+          const host = remote.hostname.toLowerCase();
+          const port = remote.port && remote.port !== DEFAULT_PORTS[remote.protocol] ? `:${remote.port}` : '';
+          key = `remote:${host}${port}/${slug}`;
         }
       } catch { /* local path */ }
     }

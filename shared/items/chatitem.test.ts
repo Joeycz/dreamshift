@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { engineStatus, exitCodeOf, foldEventsForWire, foldSliceForWire, ITEM_OUTPUT_MAX, originOf, toItem, withItems, type ItemEvent } from './chatitem.ts';
+import { editedFilesOf, engineStatus, exitCodeOf, foldEventsForWire, foldSliceForWire, ITEM_OUTPUT_MAX, originOf, toItem, withItems, type ItemEvent } from './chatitem.ts';
 import { INFO_SUMMARY_KEYS } from './infosummary.ts';
 import { THINK_MAX } from './thinking.ts';
 import { DE } from '../../web/i18n/de.ts';
@@ -455,4 +455,22 @@ test('all collapsed info labels have matching web and phone translations', () =>
 test('a hit limit says so instead of "Update needs attention"', () => {
   const item = toItem({ id: 'l1', at: 1, kind: 'status', text: "You've hit your 5-hour limit · resets 6pm (Europe/Berlin) Switch the account or provider (⇧A) to go on.", action: { key: 'switchAccount' } }) as { summaryKey?: string };
   assert.equal(item.summaryKey, 'Usage limit reached');
+});
+
+test('editedFilesOf keeps all deduplicated paths from a multi-file Codex edit', () => {
+  const edit: ItemEvent = {
+    id: 't1',
+    at: 2000,
+    kind: 'tool',
+    name: 'Edit',
+    file: 'src/a.ts',
+    input: JSON.stringify([{ path: 'src/a.ts', kind: 'update' }, { path: 'src/b.ts', kind: 'add' }, { path: 'src/a.ts', kind: 'update' }]),
+    isError: false,
+    status: 'completed',
+  };
+  const [enriched] = withItems([edit], { live: false });
+  assert.deepEqual(editedFilesOf(edit, enriched.item), ['src/a.ts', 'src/b.ts']);
+  assert.deepEqual(editedFilesOf(edit, null), ['src/a.ts', 'src/b.ts']);
+  const folded = foldEventsForWire(withItems([{ id: 'u1', at: 1000, kind: 'user', text: 'Go', by: 'person', mode: 'continue' }, edit, { id: 'a1', at: 3000, kind: 'assistant', text: 'Done.' }], { live: false }), { live: false });
+  assert.deepEqual((folded[1] as { files?: string[] }).files, ['src/a.ts', 'src/b.ts']);
 });

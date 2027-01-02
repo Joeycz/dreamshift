@@ -435,17 +435,19 @@ export function isRunningSubagent(ev: ItemEvent, item?: ChatItem | null): boolea
 
 /** Deduplicated edited file path(s) of a single event (from its typed `file_change` item or legacy edit fields). */
 export function editedFilesOf(ev: ItemEvent, item?: ChatItem | null): string[] {
-  if (item?.type === 'file_change' && item.path) return [item.path];
   if (ev.kind === 'fold' && Array.isArray(ev.files)) return ev.files.filter((f): f is string => typeof f === 'string' && f.length > 0);
-  if (ev.kind === 'tool' && (ev.act === 'edit' || ev.name === 'Edit' || ev.name === 'Write' || ev.name === 'NotebookEdit')) {
-    const f = str(ev.file);
-    if (f) return [f];
-    const parsed = parseInput(ev.input);
-    if (Array.isArray(parsed)) return parsed.map((c) => (isObj(c) ? str(c.path) : undefined)).filter((x): x is string => !!x);
-    if (isObj(parsed)) {
-      const p = str(parsed.file_path) ?? str(parsed.path) ?? str(parsed.notebook_path) ?? str(parsed.target_file) ?? str(parsed.TargetFile);
-      if (p) return [p];
-    }
+  if (item?.type !== 'file_change' && !(ev.kind === 'tool' && (ev.act === 'edit' || ev.name === 'Edit' || ev.name === 'Write' || ev.name === 'NotebookEdit'))) return [];
+  const parsed = parseInput(ev.input);
+  if (Array.isArray(parsed)) {
+    const paths = [...new Set(parsed.map((c) => (isObj(c) ? str(c.path) : undefined)).filter((x): x is string => !!x))];
+    if (paths.length) return paths;
+  }
+  if (item?.type === 'file_change' && item.path) return [item.path];
+  const f = str(ev.file);
+  if (f) return [f];
+  if (isObj(parsed)) {
+    const p = str(parsed.file_path) ?? str(parsed.path) ?? str(parsed.notebook_path) ?? str(parsed.target_file) ?? str(parsed.TargetFile);
+    if (p) return [p];
   }
   return [];
 }

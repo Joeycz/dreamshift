@@ -187,6 +187,16 @@
    "url": "https://example.com/a)",
    "md": true,
    "out": "https://example.com/a"
+  },
+  {
+   "url": "www.example.com's",
+   "md": false,
+   "out": "www.example.com"
+  },
+  {
+   "url": "www.example.com/Schindler's_List",
+   "md": false,
+   "out": "www.example.com/Schindler's_List"
   }
  ],
  "markdown": [
@@ -234,6 +244,11 @@
    "name": "an apostrophe right after the host ends it",
    "md": "see https://example.com's page",
    "link": "https://example.com"
+  },
+  {
+   "name": "an apostrophe right after a bare www host ends it",
+   "md": "see www.example.com's page",
+   "link": "www.example.com"
   },
   {
    "name": "a backtick ends it",

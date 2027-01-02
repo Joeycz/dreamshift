@@ -26,17 +26,22 @@ agent (browser_mac) -> chrome-devtools-mcp -> Dreamshift server (/chromebridge) 
    **Disconnect** there removes the server address and token from Chrome.
 
 Connect codes are single use, valid 10 minutes and bound to your Dreamshift person. The extension trades the code at
-`POST /chromebridge/pair` (only `chrome-extension://` origins) for your bridge token and keeps it in
-`chrome.storage.local`. The paste code is `tdc1.` + base64url of `{"s": <bridge address>, "c": <code>}`.
+`POST /chromebridge/pair` (only `chrome-extension://` origins) for your bridge token and keeps it in the extension's
+own IndexedDB, which only its service worker and pages read (content scripts can read `chrome.storage.local`, which
+keeps only the server address; a token an older version left there moves once). The paste code is `tdc1.` + base64url of `{"s": <bridge address>, "c": <code>}`.
 
 The confirm page works only in a tab of its own, never in a frame (CSP `frame-ancestors 'none'` and a check in the
 page), shows the server as host:port, keeps Connect off for a second after it becomes visible, and asks a second time
 before it replaces a connection to another server. An older Windows or Linux desktop app (without the `chrome-extra`
 cap) gets an "update the desktop app" error instead of a partial extension.
 
-The extension needs no host permissions: `debugger`, `tabs`, `alarms` and `storage` only. It talks only to this
-computer: the desktop app's relay (`ws://127.0.0.1:<port>/chromebridge/v2`) or a Dreamshift service on this computer
-(`ws://127.0.0.1:<port>/chromebridge`), never to a remote address. Store listing text, permission justifications and
+The extension asks for no host permissions: `debugger`, `tabs`, `alarms` and `storage` only. Its AutoFill content
+scripts (`extension/autofill/`, docs/passwords.md "AutoFill in Chrome") run on every https page and on http pages (they
+act only on localhost and private addresses there), in the top frame and same-origin frames; Chrome shows this as
+"read and change your data on all websites". They look for sign-in fields and send nothing until they find some; the
+values come from the desktop app on this computer (`http://127.0.0.1:<port>/autofill/v1/…`, the relay's port), never
+from a server. It talks only to this computer: the desktop app's relay (`ws://127.0.0.1:<port>/chromebridge/v2`) or a
+Dreamshift service on this computer (`ws://127.0.0.1:<port>/chromebridge`), never to a remote address. Store listing text, permission justifications and
 screenshots: [`store/`](store/).
 
 ## Developer install

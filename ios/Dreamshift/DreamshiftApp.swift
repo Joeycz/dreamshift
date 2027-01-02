@@ -29,6 +29,7 @@ struct DreamshiftApp: App {
         KeychainNames.migrate()  // before anything reads a key: older builds named the items differently
         Servers.migrate()  // the one pairing of older builds becomes the first saved server (Servers.swift)
         if let id = Servers.currentId { PwShared.adoptPage(id) }  // AutoFill's vaults as last seen are the current server's
+        PwShared.purgeGrant()  // a sign-in's fill hold whose 90 s are over does not stay in the Keychain
         URLProtocol.registerClass(DemoURLProtocol.self) // the demo's calls through URLSession.shared too (push, vault)
         PerfMetrics.start() // MetricKit's daily numbers and hang stacks, kept for a bug report (Perf.swift)
         _ = SettingsAsk.since // an agent's Settings pages count from the first start, before any chat opens (SettingsAsk.swift)
@@ -103,6 +104,7 @@ struct DreamshiftApp: App {
                 Text(tr("Dreamshift at {address}. Connect only to your own Dreamshift or your team's server.", ["address": p.label]))
             }
             .onChange(of: phase, initial: true) { _, p in
+                PwShared.purgeGrant()
                 switch p {
                 case .active:
                     // A share the extension could not open the app for: it waits in the App Group.

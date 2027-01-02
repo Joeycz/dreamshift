@@ -18,6 +18,12 @@ struct PwItem: Codable, Identifiable, Equatable {
     var title: String
     var urls: [String]
     var hosts: [String]
+    var urlRules: [String: String]? = nil
+    var favorite: Bool? = nil
+    var lastUsedAt: Double? = nil
+    /// The username in the clear, only for logins of a free vault (server/pwstore.ts phoneVaultsOf): the server opens
+    /// those anyway, so AutoFill shows the account before any Face ID. nil for the other levels.
+    var user: String? = nil
     var folder: String?
     var last4: String?
     var exp: String?
@@ -103,9 +109,9 @@ enum PwCrypto {
     /// passed Face ID) and returns the vault's token.
     static func openKeep(_ vault: PwVault, person: String, blob: Data, context: LAContext) throws -> String {
         guard let keep = vault.keep else { throw Failure.notOnPhone(vault.name) }
-        let se = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob, authenticationContext: context)
+        let se = try DeviceKey.agreement(blob, context: context)
         guard keep.kid == keyCode(se.publicKey.x963Representation.base64EncodedString()) else { throw Failure.notOnPhone(vault.name) }
-        let data = try Sealing.open(v: keep.v, epk: keep.epk, box: keep.box, recipient: se.publicKey.x963Representation, .keep, person: person, vault: vault.slug) { try se.sharedSecretFromKeyAgreement(with: $0) }
+        let data = try Sealing.open(v: keep.v, epk: keep.epk, box: keep.box, recipient: se.publicKey.x963Representation, .keep, person: person, vault: vault.slug, agree: se.agree)
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -142,12 +148,15 @@ enum PwShared {
         return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecAttrAccessGroup as String: group]
     }
 
-    private static func put(_ account: String, _ data: Data) {
-        guard let q = query(account) else { return }
+    @discardableResult
+    private static func put(_ account: String, _ data: Data) -> OSStatus {
+        guard let q = query(account) else { return errSecParam }
         let attrs: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        if SecItemUpdate(q as CFDictionary, attrs as CFDictionary) == errSecItemNotFound {
-            SecItemAdd(q.merging(attrs) { $1 } as CFDictionary, nil)
+        let status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            return SecItemAdd(q.merging(attrs) { $1 } as CFDictionary, nil)
         }
+        return status
     }
 
     private static func get(_ account: String) -> Data? {
@@ -175,8 +184,105 @@ enum PwShared {
             }
             return v
         }
-        if let d = try? JSONEncoder().encode(slim) { put("page", d) }
-        if let keyBlob { put("key", keyBlob) }
+        if let d = try? JSONEncoder().encode(slim) { _ = put("page", d) }
+        if let keyBlob { _ = put("key", keyBlob) }
+        publishFromPage(slim)
+    }
+
+    /// Last-used timestamps ("vault/item" → epoch ms) and per-site timestamps ("vault/item@host" → epoch ms)
+    /// shared between the app and AutoFill extension for the ranking.
+    static func lastUsed() -> [String: Double] {
+        get("used").flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
+    }
+    static func lastUsedSites() -> [String: Double] {
+        get("usedSites").flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
+    }
+    static func recordUse(record: String, site: String?) {
+        let now = Date().timeIntervalSince1970 * 1000
+        queueUse(record: record, site: site, at: now)
+        var u = lastUsed()
+        u[record] = now
+        if let d = try? JSONEncoder().encode(u) { _ = put("used", d) }
+        // Keyed by the host ("accounts.google.com"): iOS names a site as a domain above the keyboard and as an address
+        // in the list, and both mean the same page.
+        if let s = site.map({ hostOf($0) }), !s.isEmpty {
+            var us = lastUsedSites()
+            us["\(record)@\(s)"] = now
+            if let d = try? JSONEncoder().encode(us) { _ = put("usedSites", d) }
+        }
+    }
+
+    /// Integer rank for ASCredentialIdentityStore: higher rank is prioritized by iOS QuickType.
+    /// Favorites get a strong boost, followed by recency (seconds since 2020).
+    static func rank(for item: PwItem, vault slug: String, localUsed: [String: Double]? = nil) -> Int {
+        let usedMap = localUsed ?? lastUsed()
+        let key = "\(slug)/\(item.id)"
+        let bestMs = max(item.lastUsedAt ?? 0, usedMap[key] ?? 0)
+        // Epoch offset (2020-01-01) in seconds so rank fits comfortably in Int32.
+        let recency = bestMs > 1_577_836_800_000 ? Int((bestMs - 1_577_836_800_000) / 1000) : 0
+        let favBoost = (item.favorite == true) ? 500_000_000 : 0
+        return max(0, favBoost + min(recency, 499_999_999))
+    }
+
+    /// Non-secret passkey identity metadata ("vault/item" → rpId/userName/credentialId/userHandle) so quiet
+    /// background syncs (`publishFromPage`) keep passkey QuickType identities intact without needing Face ID.
+    struct CachedPasskey: Codable, Equatable {
+        var rpId: String
+        var userName: String
+        var credentialId: String
+        var userHandle: String
+        var record: String
+        var credentialIdData: Data { Data(base64url: credentialId) ?? Data() }
+        var userHandleData: Data { Data(base64url: userHandle) ?? Data() }
+    }
+    static func cachedPasskeys() -> [String: CachedPasskey] {
+        get("passkeys").flatMap { try? JSONDecoder().decode([String: CachedPasskey].self, from: $0) } ?? [:]
+    }
+    static func setCachedPasskeys(_ all: [String: CachedPasskey]) {
+        if let d = try? JSONEncoder().encode(all) { _ = put("passkeys", d) }
+    }
+
+    /// Publishes QuickType identities from a synced page WITHOUT requiring Face ID (uses cached usernames & passkey
+    /// metadata, falling back to the item title). Keeps iOS suggestions & passkeys current after imports, web edits,
+    /// syncs, and server switches.
+    static func publishFromPage(_ page: PwPage) {
+        let cached = users()
+        let usedMap = lastUsed()
+        let pks = cachedPasskeys()
+        var entries: [Entry] = []
+        var livePasskeyRecords = Set<String>()
+        for v in page.vaults where v.keep != nil {
+            for it in v.items where !it.archived && it.kind == "login" && (it.fields["password"] != nil || it.fields["otp"] != nil) {
+                let rec = "\(v.slug)/\(it.id)"
+                // The username as known (cached from an unlock, or a free vault's from the server); never the title.
+                let user = cached[rec].flatMap { $0.isEmpty ? nil : $0 } ?? it.user.flatMap { $0.isEmpty ? nil : $0 } ?? ""
+                let r = rank(for: it, vault: v.slug, localUsed: usedMap)
+                for h in publishedHosts(it) {
+                    entries.append(.init(host: h, user: user, record: rec, title: displayTitle(it), vaultName: v.name, password: it.fields["password"] != nil, code: it.fields["otp"] != nil, rank: r))
+                }
+            }
+            for it in v.items where !it.archived && it.kind == "passkey" && it.fields["passkey"] != nil {
+                let rec = "\(v.slug)/\(it.id)"
+                livePasskeyRecords.insert(rec)
+                if let cp = pks[rec] {
+                    entries.append(.init(host: cp.rpId, user: cp.userName, record: rec, title: displayTitle(it), vaultName: v.name, password: false, code: false, cachedPasskey: cp, rank: rank(for: it, vault: v.slug, localUsed: usedMap)))
+                }
+            }
+        }
+        // Prune deleted passkeys from cache.
+        let pruned = pks.filter { livePasskeyRecords.contains($0.key) }
+        if pruned.count != pks.count { setCachedPasskeys(pruned) }
+        publish(entries)
+    }
+
+    /// The hosts of a login that iOS gets for the bar above the keyboard. Not one the person set to "never", and not one
+    /// set to "exact": iOS offers a login on the other hosts of its domain too and then names the login's own host, not
+    /// the page's, so nothing here could keep an "exact" login to its host. The list still shows and fills it there.
+    static func publishedHosts(_ it: PwItem) -> [String] {
+        it.hosts.filter { h in
+            let rules = it.urls.filter { hostOf($0) == hostOf(h) }.map { it.urlRules?[$0] ?? "anywhere" }
+            return !rules.contains("never") && (rules.isEmpty || rules.contains("anywhere"))
+        }
     }
 
     /// The username of each login ("vault/item" → username), so the AutoFill list can tell accounts of one site apart
@@ -193,7 +299,7 @@ enum PwShared {
 
     static func clear() {
         // "server": an older build's record of where the extension sent saves itself.
-        for a in ["page", "key", "pending", "server", "users", "pagesid"] { if let q = query(a) { SecItemDelete(q as CFDictionary) } }
+        for a in ["page", "key", "pending", "server", "users", "pagesid", "used", "usedSites", "passkeys", "grant", "useq"] { if let q = query(a) { SecItemDelete(q as CFDictionary) } }
         ASCredentialIdentityStore.shared.removeAllCredentialIdentities { _, _ in }
     }
 
@@ -205,7 +311,8 @@ enum PwShared {
     /// new server's vaults come in. Waiting saves stay (each is tagged with its server, `queue`).
     static func switchPage(to sid: String) {
         guard pageServer() != sid else { return }
-        for a in ["page", "key", "users"] { if let q = query(a) { SecItemDelete(q as CFDictionary) } }
+        // The fill grant too (a login of the old server); the queued uses stay, each tagged with its server.
+        for a in ["page", "key", "users", "used", "usedSites", "passkeys", "grant"] { if let q = query(a) { SecItemDelete(q as CFDictionary) } }
         put("pagesid", Data(sid.utf8))
         ASCredentialIdentityStore.shared.removeAllCredentialIdentities { _, _ in }
     }
@@ -294,15 +401,23 @@ enum PwShared {
             fields[k] = PwSealed(v: v, epk: epk, box: box, kid: kid)
         }
         let urls = body["urls"] as? [String] ?? []
-        let hosts = urls.map(hostOf).filter { !$0.isEmpty }
+        var hosts = urls.map(hostOf).filter { !$0.isEmpty }
         if let ii = page.vaults[vi].items.firstIndex(where: { $0.id == id }) {
             page.vaults[vi].items[ii].fields.merge(fields) { $1 }
-            if !urls.isEmpty { page.vaults[vi].items[ii].urls = urls; page.vaults[vi].items[ii].hosts = hosts }
+            if let url = body[addUrlField] as? String, let next = adding(url, to: page.vaults[vi].items[ii]) {
+                page.vaults[vi].items[ii] = next
+                hosts = publishedHosts(next).filter { $0 == hostOf(url) }
+            }
         } else {
             page.vaults[vi].items.append(PwItem(id: id, kind: body["kind"] as? String ?? "login", title: body["title"] as? String ?? hosts.first ?? "Login", urls: urls, hosts: hosts, folder: nil, last4: nil, exp: nil, updatedAt: Date().timeIntervalSince1970 * 1000, archived: false, versions: 0, fields: fields))
         }
-        if let d = try? JSONEncoder().encode(page) { put("page", d) }
+        if let d = try? JSONEncoder().encode(page) { _ = put("page", d) }
         if !user.isEmpty { var u = users(); u["\(slug)/\(id)"] = user; setUsers(u) }
+        if let pk = passkey {
+            var pks = cachedPasskeys()
+            pks["\(slug)/\(id)"] = CachedPasskey(rpId: pk.rpId, userName: user, credentialId: pk.credentialId, userHandle: pk.userHandle, record: "\(slug)/\(id)")
+            setCachedPasskeys(pks)
+        }
         let ids: [ASCredentialIdentity] = passkey.map { [ASPasskeyCredentialIdentity(relyingPartyIdentifier: $0.rpId, userName: user, credentialID: $0.credentialIdData, userHandle: $0.userHandleData, recordIdentifier: "\(slug)/\(id)")] }
             ?? hosts.map { ASPasswordCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: $0, type: .domain), user: user, recordIdentifier: "\(slug)/\(id)") }
         ASCredentialIdentityStore.shared.getState { state in
@@ -314,28 +429,142 @@ enum PwShared {
     /// What iOS offers above the keyboard (the usernames come from the opened vaults; nothing secret): a password
     /// entry per login with a password, from iOS 18 a verification-code entry per login with a one-time code, and a
     /// passkey entry per passkey (`passkey`: its rpId, credential id and user handle, from the opened vault).
-    struct Entry { var host: String; var user: String; var record: String; var title: String; var password: Bool; var code: Bool; var passkey: PwPasskey? = nil }
+    /// `user`: the real username, "" when not known (never the title: every Google login imported from Chrome is
+    /// titled "accounts.google.com"). `title`: the row's title (`displayTitle`); `vaultName` tells two unknown ones apart.
+    struct Entry { var host: String; var user: String; var record: String; var title: String; var vaultName: String = ""; var password: Bool; var code: Bool; var passkey: PwPasskey? = nil; var cachedPasskey: CachedPasskey? = nil; var rank: Int = 0
+        /// What iOS shows for the login: its username, else "<title> · <vault>".
+        var shown: String { !user.isEmpty ? user : vaultName.isEmpty ? title : "\(title) · \(vaultName)" }
+        /// The verification code's label: "<title> · <username>".
+        var codeLabel: String { user.isEmpty ? shown : "\(title) · \(user)" }
+    }
     static func publish(_ entries: [Entry]) {
         var u = users()
-        for e in entries where !e.user.isEmpty { u[e.record] = e.user }
+        var pks = cachedPasskeys()
+        var pkChanged = false
+        for e in entries {
+            if !e.user.isEmpty { u[e.record] = e.user }
+            if let pk = e.passkey {
+                let cp = CachedPasskey(rpId: pk.rpId, userName: e.user, credentialId: pk.credentialId, userHandle: pk.userHandle, record: e.record)
+                if pks[e.record] != cp { pks[e.record] = cp; pkChanged = true }
+            }
+        }
         setUsers(u)
+        if pkChanged { setCachedPasskeys(pks) }
         let store = ASCredentialIdentityStore.shared
         store.getState { state in
             guard state.isEnabled else { return }
-            var ids: [ASCredentialIdentity] = entries.compactMap { e in e.passkey.map { ASPasskeyCredentialIdentity(relyingPartyIdentifier: $0.rpId, userName: e.user, credentialID: $0.credentialIdData, userHandle: $0.userHandleData, recordIdentifier: e.record) } }
-            ids += entries.filter(\.password).map { ASPasswordCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: $0.host, type: .domain), user: $0.user, recordIdentifier: $0.record) }
+            var ids: [ASCredentialIdentity] = entries.compactMap { e in
+                if let pk = e.passkey {
+                    return ASPasskeyCredentialIdentity(relyingPartyIdentifier: pk.rpId, userName: e.user, credentialID: pk.credentialIdData, userHandle: pk.userHandleData, recordIdentifier: e.record)
+                }
+                if let cp = e.cachedPasskey {
+                    return ASPasskeyCredentialIdentity(relyingPartyIdentifier: cp.rpId, userName: cp.userName, credentialID: cp.credentialIdData, userHandle: cp.userHandleData, recordIdentifier: cp.record)
+                }
+                return nil
+            }
+            ids += entries.filter(\.password).map { e -> ASPasswordCredentialIdentity in
+                let id = ASPasswordCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: e.host, type: .domain), user: e.shown, recordIdentifier: e.record)
+                id.rank = e.rank
+                return id
+            }
             if #available(iOS 18.0, *) {
-                ids += entries.filter(\.code).map { ASOneTimeCodeCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: $0.host, type: .domain), label: $0.user.isEmpty ? $0.title : "\($0.title) (\($0.user))", recordIdentifier: $0.record) }
+                ids += entries.filter(\.code).map { e -> ASOneTimeCodeCredentialIdentity in
+                    let id = ASOneTimeCodeCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: e.host, type: .domain), label: e.codeLabel, recordIdentifier: e.record)
+                    id.rank = e.rank
+                    return id
+                }
             }
             Task { try? await store.replaceCredentialIdentities(ids) }
         }
     }
 
-    /// Whether a login's hosts fit a site iOS asks for (same host or a subdomain, either way).
+    /// A waiting save that adds one website to a login: the address alone, never the login's whole list. This phone's
+    /// copy may be old, so the list is put together only when the save goes out, from the login as the server has it then
+    /// (`withNewestUrls`). Only on the phone: the server never sees this field.
+    static let addUrlField = "addUrl"
+    /// The most websites the server keeps for one item (pwstore.ts cleanUrls); more would be dropped there silently.
+    static let maxUrls = 10
+
+    /// The login with `url` as one more website. nil when there is nothing to add: the login already has this host, its
+    /// list is full, or the person set "never" for the host (that wins, so the address would do nothing).
+    static func adding(_ url: String, to it: PwItem) -> PwItem? {
+        guard it.urls.count < maxUrls, score(it, sites: [url]) < 3 else { return nil }
+        var next = it
+        next.urls.append(url)
+        let host = hostOf(url)
+        if !host.isEmpty && !next.hosts.contains(where: { $0.caseInsensitiveCompare(host) == .orderedSame }) { next.hosts.append(host) }
+        return score(next, sites: [url]) == 3 ? next : nil
+    }
+
+    /// Whether "Always Allow" can link this site to the login.
+    static func canLink(_ it: PwItem, site: String) -> Bool {
+        PwSave.url(for: site).flatMap { adding($0, to: it) } != nil
+    }
+
+    /// The page with `site` linked to one of its logins, that login as it is then, and the save that waits for the server.
+    static func linked(_ page: PwPage, vault slug: String, itemId: String, site: String) -> (page: PwPage, item: PwItem, save: [String: Any])? {
+        guard let vi = page.vaults.firstIndex(where: { $0.slug == slug }),
+              let ii = page.vaults[vi].items.firstIndex(where: { $0.id == itemId }),
+              let url = PwSave.url(for: site), let next = adding(url, to: page.vaults[vi].items[ii]) else { return nil }
+        var page = page
+        page.vaults[vi].items[ii] = next
+        return (page, next, ["vault": slug, "id": itemId, addUrlField: url, "fields": [:] as [String: Any]])
+    }
+
+    /// Links a site to a login in the vaults as last seen and queues it for the server ("Always Allow" in AutoFill). The
+    /// extension calls it only once the login was approved and opened. The caller publishes the keyboard bar again.
+    static func linkSite(vault slug: String, itemId: String, site: String) -> (page: PwPage, item: PwItem)? {
+        guard let now = page(), let l = linked(now, vault: slug, itemId: itemId, site: site) else { return nil }
+        if let d = try? JSONEncoder().encode(l.page) { _ = put("page", d) }
+        queue(l.save)
+        return (l.page, l.item)
+    }
+
+    /// The body to send for a waiting save with `addUrlField`: the login's websites as the server has them now (`newest`,
+    /// just loaded) plus the new one, so a website changed elsewhere meanwhile stays changed. nil when nothing is left to
+    /// send: the login is gone, or its websites need no change and the save holds no value.
+    static func withNewestUrls(_ body: [String: Any], newest: PwPage) -> [String: Any]? {
+        var b = body
+        guard let url = b.removeValue(forKey: addUrlField) as? String else { return body }
+        let it = newest.vaults.first { $0.slug == b["vault"] as? String }?.items.first { $0.id == b["id"] as? String }
+        if let it, let next = adding(url, to: it) { b["urls"] = next.urls }
+        let values = b["fields"] as? [String: Any] ?? [:]
+        return b["urls"] == nil && values.isEmpty ? nil : b
+    }
+
+    /// Best match score for an item against any of the requested sites (PSL + related domains + per-URL rules).
+    static func score(_ item: PwItem, sites: [String]) -> Int {
+        var best = 0
+        for s in sites {
+            let sc = PwMatch.itemScore(urls: item.urls, hosts: item.hosts, urlRules: item.urlRules, archived: item.archived, pageUrl: s, allowLocal: true)
+            if sc > best { best = sc }
+        }
+        return best
+    }
+
+    /// The score of a row in the AutoFill list. iOS names the page (`sites`, its service identifiers) and, when the page
+    /// asks for a passkey, the relying party (`rpId`), which may be a parent domain of the page. A login counts only for
+    /// the page: blog.wordpress.com may ask for passkeys of wordpress.com, but never gets that login's password as a
+    /// match. A passkey counts only for the relying party, which iOS checked against the page.
+    static func score(_ item: PwItem, sites: [String], rpId: String?) -> Int {
+        guard item.kind == "passkey" else { return score(item, sites: sites) }
+        guard let rpId, !item.archived else { return 0 }
+        return item.hosts.contains { $0.caseInsensitiveCompare(rpId) == .orderedSame } ? 3 : 0
+    }
+
+    /// The one of iOS's sites that a login fits best (the first of equals); nil when it fits none of them.
+    static func matchedSite(_ item: PwItem, in sites: [String]) -> String? {
+        var best: (site: String, score: Int)?
+        for s in sites {
+            let sc = score(item, sites: [s])
+            if sc > best?.score ?? 0 { best = (s, sc) }
+        }
+        return best?.site
+    }
+
+    /// Whether a login's hosts fit a site iOS asks for (unified PSL + related-domain rule).
     static func fits(_ hosts: [String], _ site: String) -> Bool {
-        let s = hostOf(site)
-        guard !s.isEmpty else { return false }
-        return hosts.map(hostOf).contains { h in h == s || s.hasSuffix(".\(h)") || h.hasSuffix(".\(s)") }
+        PwMatch.itemScore(urls: [], hosts: hosts, pageUrl: site, allowLocal: true) > 0
     }
 
     static func hostOf(_ s: String) -> String {
@@ -352,8 +581,34 @@ enum PwSave {
     /// The server could not be reached: the save waits in PwShared.pending.
     struct Offline: Error {}
 
-    /// The address of the site iOS names (a domain or a URL) as the login keeps it.
+    /// Generates a strong random password (letters, digits, symbols) for "+ New login" -> "Save & Fill".
+    static func generatePassword(length: Int = 20) -> String {
+        let lower = Array("abcdefghijkmnopqrstuvwxyz")
+        let upper = Array("ABCDEFGHJKLMNPQRSTUVWXYZ") // i18n-ignore: password alphabet
+        let digits = Array("23456789")
+        let syms = Array("!@#$%^&*-_=+")
+        let all = lower + upper + digits + syms
+        func pick(_ chars: [Character]) -> Character {
+            var b: UInt32 = 0
+            _ = SecRandomCopyBytes(kSecRandomDefault, MemoryLayout<UInt32>.size, &b)
+            return chars[Int(b) % chars.count]
+        }
+        var out: [Character] = [pick(lower), pick(upper), pick(digits), pick(syms)]
+        while out.count < max(12, length) { out.append(pick(all)) }
+        // Fisher-Yates shuffle with SecRandomCopyBytes
+        for i in stride(from: out.count - 1, through: 1, by: -1) {
+            var b: UInt32 = 0
+            _ = SecRandomCopyBytes(kSecRandomDefault, MemoryLayout<UInt32>.size, &b)
+            let j = Int(b) % (i + 1)
+            out.swapAt(i, j)
+        }
+        return String(out)
+    }
+
+    /// The address of the site iOS names (a domain or a URL) as the login keeps it: https and the host. A private
+    /// address keeps its scheme, and any address its port: both count when it is matched again (PwMatch.urlMatch).
     static func url(for site: String) -> String? {
+        if let exact = PwMatch.exactOrigin(site) { return exact }
         let h = PwShared.hostOf(site)
         return h.isEmpty ? nil : "https://\(h)"
     }
@@ -371,7 +626,7 @@ enum PwSave {
     }
 
     /// The body: a new login with its own id, title, address, username and password; or, for `existing`, only the new
-    /// password (and the address when it is new to the item).
+    /// password (and the address when it is new to the item, `PwShared.addUrlField`).
     static func body(person: String, vault v: PwVault, title: String, url: String?, user: String, password: String, existing: PwItem? = nil, id: String? = nil) throws -> [String: Any] {
         guard !password.isEmpty else { throw PwCrypto.Failure.badToken }
         let id = existing?.id ?? id ?? PwCrypto.newId()
@@ -381,7 +636,7 @@ enum PwSave {
         }
         if let existing {
             var b: [String: Any] = ["vault": v.slug, "id": id, "fields": ["password": try seal("password", password)]]
-            if let url, !existing.urls.contains(where: { $0.caseInsensitiveCompare(url) == .orderedSame }) { b["urls"] = existing.urls + [url] }
+            if let url, PwShared.adding(url, to: existing) != nil { b[PwShared.addUrlField] = url }
             return b
         }
         var fields: [String: Any] = ["password": try seal("password", password)]
@@ -490,5 +745,279 @@ struct PwOtpLink: Equatable {
             return s
         }
         return items.map { ($0, score($0)) }.filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }.map(\.0)
+    }
+}
+
+// MARK: - AutoFill: rows, usernames, one unlock per sign-in, uses
+
+extension PwShared {
+    /// A row's title (PwMatch.displayTitle): "accounts.google.com" imported from Chrome reads "Google".
+    static func displayTitle(_ it: PwItem) -> String {
+        PwMatch.displayTitle(it.title, urls: it.urls.isEmpty ? it.hosts : it.urls)
+    }
+
+    /// The site a row names on its third line (PwMatch.siteLabel): "google.com".
+    static func siteLabel(_ it: PwItem) -> String {
+        PwMatch.siteLabel(it.urls.isEmpty ? it.hosts : it.urls)
+    }
+
+    /// The username of a login as this phone knows it without opening anything: the one an unlock left in `users`,
+    /// else a free vault's from the server (`PwItem.user`). nil when not known yet.
+    static func knownUser(_ it: PwItem, vault slug: String, users: [String: String]) -> String? {
+        users["\(slug)/\(it.id)"].flatMap { $0.isEmpty ? nil : $0 } ?? it.user.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Opens the vault keys `context` can open (it passed Face ID once; the Secure Enclave key takes it again without a
+    /// second prompt), only of the vaults `want` names. A vault that does not open here is left out.
+    static func openKeys(page: PwPage, blob: Data, context: LAContext, want: (PwVault) -> Bool) -> [String: P256.KeyAgreement.PrivateKey] {
+        var out: [String: P256.KeyAgreement.PrivateKey] = [:]
+        for v in page.vaults where v.keep != nil && want(v) {
+            guard let token = try? PwCrypto.openKeep(v, person: page.person, blob: blob, context: context),
+                  let key = try? PwCrypto.key(fromToken: token, person: page.person, vault: v) else { continue }
+            out[v.slug] = key
+        }
+        return out
+    }
+
+    /// Whether a vault holds a login whose username, or a passkey whose metadata, this phone has not kept yet.
+    static func lacksUsers(_ v: PwVault, users: [String: String], passkeys: [String: CachedPasskey]) -> Bool {
+        v.items.contains { it in
+            let rec = "\(v.slug)/\(it.id)"
+            if it.archived { return false }
+            if it.kind == "passkey" { return it.fields["passkey"] != nil && passkeys[rec] == nil }
+            return it.fields["username"] != nil && users[rec] == nil
+        }
+    }
+
+    /// Keeps the usernames (and passkeys' non-secret metadata) of the opened vaults (`keys`, slug → key) in the shared
+    /// Keychain, so the AutoFill list and the keyboard bar name the account of every login (several Google logins of
+    /// one site) before Face ID. Used by the app after "Open with Face ID" (`all`: every item again, a changed username
+    /// too) and by the AutoFill extension after any Face ID fill (only what is missing, so a fill stays fast). The same
+    /// usernames iOS already gets for the keyboard bar; nothing secret. Publishes again when something changed and
+    /// `publish` is set. Returns whether something changed.
+    @discardableResult
+    static func rememberUsers(page: PwPage, keys: [String: P256.KeyAgreement.PrivateKey], all: Bool, publish: Bool = true) -> Bool {
+        var u = users()
+        var pks = cachedPasskeys()
+        var changed = false, pkChanged = false
+        for v in page.vaults {
+            guard let key = keys[v.slug] else { continue }
+            for it in v.items where !it.archived {
+                let rec = "\(v.slug)/\(it.id)"
+                if it.kind == "passkey" {
+                    guard all || pks[rec] == nil, let s = it.fields["passkey"],
+                          let raw = try? PwCrypto.open(s, key: key, person: page.person, vault: v.slug, item: it.id, field: "passkey"),
+                          let pk = try? PwPasskey.parse(raw) else { continue }
+                    let cp = CachedPasskey(rpId: pk.rpId, userName: pk.userName, credentialId: pk.credentialId, userHandle: pk.userHandle, record: rec)
+                    if pks[rec] != cp { pks[rec] = cp; pkChanged = true }
+                    if !pk.userName.isEmpty && u[rec] != pk.userName { u[rec] = pk.userName; changed = true }
+                    continue
+                }
+                guard all || u[rec] == nil, let s = it.fields["username"],
+                      let name = try? PwCrypto.open(s, key: key, person: page.person, vault: v.slug, item: it.id, field: "username") else { continue }
+                // An empty username is kept too ("" = opened, nothing there), so the next fill does not open it again.
+                if u[rec] != name { u[rec] = name; changed = true }
+            }
+        }
+        if changed { setUsers(u) }
+        if pkChanged { setCachedPasskeys(pks) }
+        if publish && (changed || pkChanged) { publishFromPage(page) }
+        return changed || pkChanged
+    }
+
+    /// One login's username, opened by a fill: kept when it is new or changed. Returns whether it changed (the caller
+    /// publishes the keyboard bar again).
+    @discardableResult
+    static func noteUser(record: String, user: String) -> Bool {
+        var u = users()
+        guard u[record] != user else { return false }
+        u[record] = user
+        setUsers(u)
+        return true
+    }
+
+    // MARK: One unlock per sign-in (docs/passwords.md "On the phone")
+
+    /// After a fill with Face ID, the same login on the same site (`siteKey`) fills again without a new prompt for
+    /// `grantWindow`: the email page, then the password page, then the code page of one sign-in. Kept in the shared
+    /// Keychain group, this device only, only while the phone is unlocked (WhenUnlockedThisDeviceOnly, never synced or
+    /// backed up): what this one login fills (`fields`: username, password, code secret), never the vault's token, so it
+    /// opens nothing else of the vault. Any other login or site, the end of the window, another server, unpairing or the
+    /// person's Lock ends it; it is never extended by a fill it allowed.
+    ///
+    /// The 90 s run on the phone's monotonic clock, not its wall time (`at`: seconds since boot by CLOCK_MONOTONIC, which
+    /// keeps counting while the phone sleeps and is the same for the app and the extension), tied to this boot
+    /// (`boot`, kern.bootsessionuuid). A change of the phone's time therefore neither lengthens nor shortens the window;
+    /// a restart ends it. Where the boot cannot be told there is no grant.
+    struct FillGrant: Codable {
+        var sid: String?
+        var vault: String
+        var item: String
+        var site: String
+        var fields: [String: String]
+        /// The sealed boxes the values came from: a login changed since (here or on another device) has others.
+        var boxes: [String: String]
+        var at: Double
+        var boot: String
+    }
+    static let grantWindow: TimeInterval = 90
+    /// What a login fills, so what a grant may hold.
+    static let fillFields = ["username", "password", "otp"]
+
+    /// Seconds since boot, sleep included (CLOCK_MONOTONIC on iOS); the same for every process of this boot.
+    static func monotonicNow() -> Double {
+        var t = timespec()
+        clock_gettime(CLOCK_MONOTONIC, &t)
+        return Double(t.tv_sec) + Double(t.tv_nsec) / 1e9
+    }
+
+    /// This boot's id (changes with every restart); nil where the system does not tell.
+    static func bootSession() -> String? {
+        var size = 0
+        guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 else { return nil }
+        var buf = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("kern.bootsessionuuid", &buf, &size, nil, 0) == 0 else { return nil }
+        return buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+    }
+
+    /// Whether a grant made at `at` (monotonic seconds) in boot `boot` still holds at `now` in boot `nowBoot`. Never
+    /// without both boot ids: two unknown boots are not the same one.
+    static func grantHolds(at: Double?, boot: String?, now: Double, nowBoot: String?) -> Bool {
+        guard let at, let boot, !boot.isEmpty, boot == nowBoot else { return false }
+        let age = now - at
+        return age >= 0 && age <= grantWindow
+    }
+
+    /// The site of an address (PwMatch.siteKey): the registrable domain ("accounts.google.com" → "google.com"), but the
+    /// full host where subdomains belong to different people ("blog.wordpress.com"), and the port when it has its own.
+    static func siteKey(_ site: String) -> String {
+        PwMatch.siteKey(site) ?? hostOf(site)
+    }
+
+    /// The site a grant for this login may be kept or used for: only the site of the request itself (its service
+    /// identifier), and only when the login fits it by its own websites and rules. nil for a request without a site
+    /// (never the login's own host instead: else a second request without a site, from any app, would fill that login
+    /// within the 90 s without Face ID) and for a login picked on another site ("Allow Once"): each fill there asks.
+    static func grantSite(_ it: PwItem, site: String?) -> String? {
+        guard let site, !site.trimmingCharacters(in: .whitespaces).isEmpty, it.kind == "login", score(it, sites: [site]) > 0 else { return nil }
+        let k = siteKey(site)
+        return k.isEmpty ? nil : k
+    }
+
+    /// Whether the site of a suggestion above the keyboard is surely the page's. iOS hands back the login's own host, as
+    /// `publish` gave it, and may have offered it on another host of that domain. That is another site when subdomains
+    /// belong to different people, or when the person set a rule for one of the login's websites: then a suggestion never
+    /// fills without Face ID.
+    static func barSiteHolds(_ it: PwItem, site: String?) -> Bool {
+        guard let site, !PwMatch.isOnUserContentDomain(hostOf(site)) else { return false }
+        return !(it.urlRules ?? [:]).values.contains { $0 == "exact" || $0 == "never" }
+    }
+
+    /// Whether filling this login's password also copies its current code: it has one, and the page is the login's own
+    /// site (`pageKnown`: iOS named the page, not only the suggestion's host). Never for a login picked on another site.
+    static func copiesCode(_ it: PwItem, site: String?, pageKnown: Bool) -> Bool {
+        it.fields["otp"] != nil && grantSite(it, site: site) != nil && (pageKnown || barSiteHolds(it, site: site))
+    }
+
+    private static func grantBoxes(_ it: PwItem) -> [String: String] {
+        it.fields.filter { fillFields.contains($0.key) }.mapValues(\.box)
+    }
+
+    /// A new grant; nil when this login gets none on this site, or the boot is not known.
+    static func newGrant(sid: String?, vault: String, item it: PwItem, site: String?, fields: [String: String], at: Double, boot: String?) -> FillGrant? {
+        guard let key = grantSite(it, site: site), let boot, !boot.isEmpty else { return nil }
+        return FillGrant(sid: sid, vault: vault, item: it.id, site: key, fields: fields.filter { fillFields.contains($0.key) }, boxes: grantBoxes(it), at: at, boot: boot)
+    }
+
+    /// The stored grant while it lasts; nil when it ended, is another server's or does not read (an older build's).
+    static func liveGrant(_ data: Data?, now: Double, nowBoot: String?, sid: String?) -> FillGrant? {
+        guard let data, let g = try? JSONDecoder().decode(FillGrant.self, from: data),
+              grantHolds(at: g.at, boot: g.boot, now: now, nowBoot: nowBoot), g.sid == sid else { return nil }
+        return g
+    }
+
+    /// Whether a grant is for exactly this login, unchanged, on this site.
+    static func grantFits(_ g: FillGrant, vault: String, item it: PwItem, site: String?) -> Bool {
+        guard let key = grantSite(it, site: site) else { return false }
+        return g.vault == vault && g.item == it.id && g.site == key && g.boxes == grantBoxes(it)
+    }
+
+    static func keepGrant(vault: String, item: PwItem, site: String?, fields: [String: String]) {
+        guard var q = query("grant"),
+              let g = newGrant(sid: pageServer(), vault: vault, item: item, site: site, fields: fields, at: monotonicNow(), boot: bootSession()),
+              let d = try? JSONEncoder().encode(g) else { return }
+        SecItemDelete(q as CFDictionary)
+        q[kSecValueData as String] = d
+        // Not synchronizable (SecItemAdd's default): it never leaves this phone.
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    /// The grant while it lasts, without using it (the code list shows that login's live code). Everything else in its
+    /// place is deleted: an expired one, one of another server, and one that cannot be read because the phone is locked.
+    @discardableResult
+    static func currentGrant() -> FillGrant? {
+        if let g = liveGrant(get("grant"), now: monotonicNow(), nowBoot: bootSession(), sid: pageServer()) { return g }
+        dropGrant()
+        return nil
+    }
+
+    /// Deletes a grant whose time is over, so its values do not wait in the Keychain for the next AutoFill request. At
+    /// the start of the app and of the extension, when the app comes to the front or leaves it, and in the background
+    /// refresh.
+    static func purgeGrant() { currentGrant() }
+
+    /// The grant for exactly this login on this site. A request for any other login or site ends the grant (it asks for
+    /// Face ID as before).
+    static func useGrant(vault: String, item: PwItem, site: String?) -> FillGrant? {
+        guard let g = currentGrant() else { return nil }
+        if grantFits(g, vault: vault, item: item, site: site) { return g }
+        dropGrant()
+        return nil
+    }
+
+    static func dropGrant() {
+        if let q = query("grant") { SecItemDelete(q as CFDictionary) }
+    }
+
+    // MARK: Uses for the server (POST /api/vault/passwords/used)
+
+    /// A fill the server should know of (its `lastUsedAt` ranks the login on every device and in Recents). The
+    /// extension cannot reach the server, so it queues them here; the app sends them with the waiting saves
+    /// (`sendUses` in PasswordVaults.swift). Tagged with the server whose vaults it was (`pageServer`).
+    struct UseMark: Codable, Equatable { var vault: String; var item: String; var site: String?; var at: Double; var sid: String? }
+    static let maxUses = 200
+
+    static func uses() -> [UseMark] {
+        get("useq").flatMap { try? JSONDecoder().decode([UseMark].self, from: $0) } ?? []
+    }
+
+    static func setUses(_ all: [UseMark]) {
+        if all.isEmpty { if let q = query("useq") { SecItemDelete(q as CFDictionary) }; return }
+        if let d = try? JSONEncoder().encode(all) { put("useq", d) }
+    }
+
+    static func queueUse(record: String, site: String?, at: Double) {
+        let parts = record.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        let s = site.map { siteKey($0) }.flatMap { $0.isEmpty ? nil : $0 }
+        // One mark per login is enough: the newest use wins.
+        var all = uses().filter { !($0.vault == parts[0] && $0.item == parts[1] && $0.sid == pageServer()) }
+        all.append(UseMark(vault: parts[0], item: parts[1], site: s, at: at, sid: pageServer()))
+        setUses(Array(all.suffix(maxUses)))
+    }
+
+    /// Sends the queued uses of server `sid` (and untagged ones). `send` throws `PwSave.Offline` when the server
+    /// cannot be reached: the rest waits. Any other refusal drops that mark. Returns how many went.
+    @discardableResult
+    static func flushUses(for sid: String?, _ send: (UseMark) async throws -> Void) async -> Int {
+        var sent = 0
+        while let m = uses().first(where: { $0.sid == nil || sid == nil || $0.sid == sid }) {
+            var stop = false
+            do { try await send(m); sent += 1 } catch is PwSave.Offline { stop = true } catch {}
+            if stop { break }
+            setUses(uses().filter { $0 != m })
+        }
+        return sent
     }
 }

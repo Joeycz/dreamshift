@@ -48,6 +48,11 @@ targets:
       # The UI languages (I18n.swift), the one list the web, the desktop app and Android read.
       - path: ../shared/i18n/languages.json
         buildPhase: resources
+      # Unified password matching data (PwMatch.swift): Public Suffix List + related-domain groups.
+      - path: ../shared/passwords/psl.txt
+        buildPhase: resources
+      - path: ../shared/passwords/related-domains.json
+        buildPhase: resources
       # The official 1Password SDK + server/vaultops.cjs (OnePassword.swift), fetched by scripts/onepassword-sdk-ios.sh.
       - path: OnePasswordSDK
         type: folder
@@ -138,13 +143,21 @@ targets:
     sources:
       - DreamshiftAutoFill
       - Dreamshift/Sealing.swift
+      - Dreamshift/DeviceKey.swift  # this phone's keys (Secure Enclave), PwCrypto.openKeep
       - Dreamshift/PasswordShared.swift
+      - Dreamshift/PwMatch.swift
+      - Dreamshift/SearchMatch.swift
+      - Dreamshift/AutoFillList.swift  # the list of the sheet, shared with the app's demo (-demoAutofill)
       - Dreamshift/Passkeys.swift
       - Dreamshift/Loading.swift  # the one loading look (shimmer), system colours and tr() only
       - Dreamshift/I18n.swift  # tr(): the app's language, without the App Group: the phone's own language (L10n)
       - path: Dreamshift/i18n  # the dictionaries (i18n-<lang>-*.json), copied flat into the extension's bundle like the app's
         buildPhase: resources
       - path: ../shared/i18n/languages.json  # the UI languages, as in the app
+        buildPhase: resources
+      - path: ../shared/passwords/psl.txt
+        buildPhase: resources
+      - path: ../shared/passwords/related-domains.json
         buildPhase: resources
     settings:
       base:
@@ -400,6 +413,8 @@ targets:
       - path: ../server/sealed.cases.json  # boxes sealed by server/sealed.ts, one per purpose (server/sealed.test.ts)
         buildPhase: resources
       - path: ../server/pwstore.cases.json  # a vault as the phone listener hands it over, opened by both phones (scripts/pwstore-cases.ts)
+        buildPhase: resources
+      - path: ../shared/passwords/pwmatch.cases.json  # unified password matching & ranking (PwMatchTests.swift)
         buildPhase: resources
       - path: ../server/passkey.cases.json  # a passkey and the WebAuthn vectors (server/webauthn.test.ts)
         buildPhase: resources

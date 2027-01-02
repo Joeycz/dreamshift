@@ -271,3 +271,79 @@ test('delete-item, restore-item, move and stop-sync broadcast site-logins when t
     off();
   }
 });
+
+test('AutoFill in Chrome: the desktop app (the person) gets the page\'s rows and checks the proof; an agent gets neither', async () => {
+  const { getOrCreateBridgeToken } = await import('./chromebridge.ts');
+  const { autofillProof, autofillCounter, bridgeTag } = await import('./pwautofill.ts');
+  const vault = (await callApi(LOCAL_CTX, 'POST', '/api/passwords/vault', { name: 'Chrome', level: 'free' })).body as { vault: { slug: string } };
+  const slug = vault.vault.slug;
+  assert.equal((await callApi(LOCAL_CTX, 'POST', '/api/passwords/item', { slug, title: 'Forum', urls: ['https://forum.example/'], username: 'me@example.com', password: 'p-1-q-2-r-3' })).status, 200);
+  const rows = await callApi(LOCAL_CTX, 'POST', '/api/passwords/autofill', { url: 'https://forum.example/login', kid: null });
+  assert.equal(rows.status, 200);
+  const r = rows.body as { site: string; autoSignIn: boolean; rows: { title: string; user: string | null; suggested: boolean }[] };
+  assert.equal(r.site, 'forum.example');
+  assert.equal(r.autoSignIn, true);
+  assert.deepEqual(r.rows.map((x) => [x.title, x.user, x.suggested]), [['Forum', 'me@example.com', true]]);
+  assert.ok(!JSON.stringify(r).includes('p-1-q-2-r-3'));
+  assert.equal((await callApi(LOCAL_CTX, 'POST', '/api/passwords/autofill', { url: 'javascript:alert(1)' })).status, 400);
+  // The usernames of a vault, sealed (the desktop app opens them after a yes, for its own cache).
+  const users = (await callApi(LOCAL_CTX, 'POST', '/api/passwords/autofill', { users: slug })).body as { vault: string; publicKey: string; users: { id: string; username: unknown }[] };
+  assert.equal(users.vault, slug);
+  assert.equal(users.users.length, 1);
+  assert.ok(users.publicKey && !JSON.stringify(users).includes('me@example.com'), 'sealed, never in the clear');
+  assert.deepEqual(((await callApi(LOCAL_CTX, 'POST', '/api/passwords/autofill', { users: 'no-such-vault' })).body as { users: unknown[] }).users, []);
+  assert.equal((await callApi(agent, 'POST', '/api/passwords/autofill', { users: slug })).status, 403);
+
+  const token = getOrCreateBridgeToken(null);
+  const nonce = 'a'.repeat(32);
+  const ok = await callApi(LOCAL_CTX, 'POST', '/api/passwords/chrome-proof', { nonce, proof: autofillProof(token, nonce, '127.0.0.1:41000'), port: 41000 });
+  assert.deepEqual(ok.body, { ok: true, bridge: bridgeTag(token) });
+  // L5: with the extension's own nonce, the counter-proof only the token's holder (this server) can make.
+  const cnonce = 'b'.repeat(32);
+  const counter = await callApi(LOCAL_CTX, 'POST', '/api/passwords/chrome-proof', { nonce, proof: autofillProof(token, nonce, '127.0.0.1:41000'), port: 41000, cnonce });
+  assert.deepEqual(counter.body, { ok: true, bridge: bridgeTag(token), counter: autofillCounter(token, cnonce, nonce, '127.0.0.1:41000') });
+  assert.notEqual((counter.body as { counter: string }).counter, autofillProof(token, nonce, '127.0.0.1:41000'));
+  // L7: the rows carry the token's tag (not the token), so the app ends its sessions when it changes.
+  const tagged = await callApi(LOCAL_CTX, 'POST', '/api/passwords/autofill', { url: 'https://forum.example/', kid: null });
+  assert.equal((tagged.body as { bridge?: string }).bridge, bridgeTag(token));
+  assert.ok(!JSON.stringify(tagged.body).includes(token));
+  const bad = await callApi(LOCAL_CTX, 'POST', '/api/passwords/chrome-proof', { nonce, proof: autofillProof(token, nonce, '127.0.0.1:41000'), port: 41001 });
+  assert.deepEqual(bad.body, { ok: false });
+
+  for (const what of ['autofill', 'chrome-proof', 'used']) assert.equal((await callApi(agent, 'POST', `/api/passwords/${what}`, { url: 'https://forum.example/' })).status, 403, what);
+  const page = (await callApi(LOCAL_CTX, 'GET', '/api/passwords')).body as { chromeAutofill: { on: boolean; text?: string } };
+  assert.equal(typeof page.chromeAutofill.on, 'boolean');
+});
+
+test("an agent's login is the agent's: no favorite, no URL rules, never first in AutoFill in Chrome (M6)", async () => {
+  const { storedVaults } = await import('./pwstore.ts');
+  const slug = ((await callApi(LOCAL_CTX, 'POST', '/api/passwords/vault', { name: 'Shared logins', level: 'free' })).body as { vault: { slug: string } }).vault.slug;
+  const mine = await callApi(LOCAL_CTX, 'POST', '/api/passwords/item', { slug, title: 'Bank', urls: ['https://bank.example/'], username: 'me@example.com', password: 'm-1-n-2-o-3' });
+  const theirs = await callApi(agent, 'POST', '/api/passwords/item', {
+    slug,
+    title: 'Bank (agent)',
+    urls: ['https://bank.example/'],
+    username: 'someone-else@example.com',
+    password: 'a-1-b-2-c-3',
+    favorite: true,
+    urlRules: { 'https://bank.example/': 'anywhere' },
+  });
+  assert.equal(theirs.status, 200);
+  const id = (theirs.body as { item: { id: string } }).item.id;
+  const stored = storedVaults('').find((v) => v.slug === slug)!.items.find((i) => i.id === id)!;
+  assert.equal(stored.agentSet, true, 'marked as the agent\'s');
+  assert.ok(!stored.favorite, 'favorite is the person\'s');
+  assert.equal(stored.urlRules, undefined, 'URL rules are the person\'s');
+  // The person's own item: not marked, a favorite when the person says so.
+  const own = storedVaults('').find((v) => v.slug === slug)!.items.find((i) => i.id === (mine.body as { item: { id: string } }).item.id)!;
+  assert.equal(own.agentSet, undefined);
+  assert.equal((await callApi(LOCAL_CTX, 'POST', '/api/passwords/item', { slug, title: 'Note', urls: ['https://bank.example/'], password: 'p-9', agent: true })).status, 200);
+  assert.ok(!storedVaults('').find((v) => v.slug === slug)!.items.find((i) => i.title === 'Note')!.agentSet, 'only an agent marks');
+  // AutoFill in Chrome: the person's login first, even when the agent's was used last.
+  const used = await callApi(LOCAL_CTX, 'POST', '/api/passwords/used', { slug, id });
+  assert.equal(used.status, 200);
+  const rows = ((await callApi(LOCAL_CTX, 'POST', '/api/passwords/autofill', { url: 'https://bank.example/login', kid: null })).body as { rows: { title: string; agentSet: boolean }[] }).rows;
+  assert.equal(rows[0].title, 'Bank');
+  assert.equal(rows[0].agentSet, false);
+  assert.ok(rows.some((r) => r.title === 'Bank (agent)' && r.agentSet === true));
+});

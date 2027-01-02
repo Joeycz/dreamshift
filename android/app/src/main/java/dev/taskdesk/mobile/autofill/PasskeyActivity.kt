@@ -87,14 +87,14 @@ class PasskeyActivity : ComponentActivity() {
         private const val GET = "get"
         private const val CREATE = "create"
 
-        // The system adds the request to the intent: it must be mutable.
+        // The system adds the request to the intent: it must be mutable. Each its own (FillActivity.unique).
         fun get(ctx: Context, ref: PwRef?, code: Int): PendingIntent =
-            PendingIntent.getActivity(ctx, 5000 + code, Intent(ctx, PasskeyActivity::class.java).putExtra(MODE, GET).apply { ref?.let { putExtra(VAULT, it.vault.slug).putExtra(ITEM, it.item.id) } },
-                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            PendingIntent.getActivity(ctx, 5000 + code, FillActivity.unique(Intent(ctx, PasskeyActivity::class.java)).putExtra(MODE, GET).putExtra(VAULT, ref?.vault?.slug).putExtra(ITEM, ref?.item?.id),
+                PendingIntent.FLAG_MUTABLE)
 
         fun create(ctx: Context, vault: String, code: Int): PendingIntent =
-            PendingIntent.getActivity(ctx, 6000 + code, Intent(ctx, PasskeyActivity::class.java).putExtra(MODE, CREATE).putExtra(VAULT, vault),
-                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            PendingIntent.getActivity(ctx, 6000 + code, FillActivity.unique(Intent(ctx, PasskeyActivity::class.java)).putExtra(MODE, CREATE).putExtra(VAULT, vault).putExtra(ITEM, null as String?),
+                PendingIntent.FLAG_MUTABLE)
 
         /** The privileged browsers (gstatic.com/gpm-passkeys-privileged-apps/apps.json, the list Google Password Manager uses). */
         fun allowlist(ctx: Context): String = ctx.resources.openRawResource(R.raw.privileged_browsers).bufferedReader().use { it.readText() }

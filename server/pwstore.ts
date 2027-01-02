@@ -38,6 +38,7 @@ import { readLoginToken as readVaultToken } from './tokenstore.ts';
 import { setAside } from './setaside.ts';
 import type { ImportedItem } from './pwimport.ts';
 import { suggestProtected, type SplitSuggestion } from './pwsplit.ts';
+import type { AutofillBehavior } from './pwmatch.ts';
 import { OWN as KIT_OWN_SERVICES } from '../kit/lib/secrets.mjs';
 import { clip } from '../shared/text/clip.ts';
 import { writeFileAtomic } from '../kit/lib/writeatomic.cjs';
@@ -119,6 +120,12 @@ export type StoredItem = {
   agentSet?: true;
   /** Deleted into the archive (restorable); left out of every list and of the website logins. */
   archivedAt?: number;
+  /** Pinned as a favorite (shown first in Home and AutoFill suggestions). */
+  favorite?: boolean;
+  /** Last time the person filled or copied this item (epoch ms; used for AutoFill ranking and Recents). */
+  lastUsedAt?: number;
+  /** Per-URL autofill behavior override ("exact" or "never"; absent means default "anywhere"). */
+  urlRules?: Record<string, AutofillBehavior>;
   /** A secret's name, service, check and last use (kind `secret`). */
   secret?: SecretMeta;
 };
@@ -281,7 +288,13 @@ onComputerRemoved((person, publicKey) => {
     write(person, v);
   }
 });
+/** The opened usernames of the free vaults, by their sealed box: opening each one again on every AutoFill list would hold
+ *  the server for everyone (a second for some thousand logins). Only in memory; a vault's go when it stops being free or
+ *  is deleted, and boxes no longer in use go with the next list. */
+const freeNames = new Map<string, Map<string, string>>();
+
 function write(person: string, v: StoredVault) {
+  if (v.level !== 'free') freeNames.delete(fileOf(person, v.slug));
   writeFileAtomic(fileOf(person, v.slug), JSON.stringify(v), { mode: 0o600, dirMode: 0o700 });
 }
 function mustRead(person: string, slug: unknown): StoredVault {
@@ -434,7 +447,18 @@ export function trimHistory<T extends { agent?: true }>(all: T[], max = 10): T[]
   return [...out.slice(0, max - 1), out[out.length - 1]];
 }
 
-function applyItem(person: string, v: StoredVault, input: ItemInput & { id?: unknown }, source: string | undefined, now: number, newIdGiven?: string, own = false): StoredItem {
+function cleanUrlRules(raw: unknown, urls: string[]): Record<string, AutofillBehavior> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const allowed = new Set(urls);
+  const out: Record<string, AutofillBehavior> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!allowed.has(k)) continue;
+    if (v === 'exact' || v === 'never') out[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function applyItem(person: string, v: StoredVault, input: ItemInput & { id?: unknown; favorite?: unknown; urlRules?: unknown }, source: string | undefined, now: number, newIdGiven?: string, own = false): StoredItem {
   const had = typeof input.id === 'string' ? v.items.find((i) => i.id === input.id) : source ? v.items.find((i) => i.source === source) : undefined;
   if (typeof input.id === 'string' && !had) throw new Error('No such item.');
   if (!had || SECRET_FIELDS.some((f) => input[f] !== undefined && input[f] !== null)) mustOpen(person, v);
@@ -448,6 +472,20 @@ function applyItem(person: string, v: StoredVault, input: ItemInput & { id?: unk
     it.hosts = [...new Set(it.urls.map((u) => hostOf(u)).filter((h): h is string => !!h))];
     // Other websites: an approval's copy of the item was for the old ones, so it goes (the next fill asks again).
     if (had && [...it.hosts].sort().join(' ') !== before) forgetHeldItem(person, v.slug, it.id);
+    if (it.urlRules) {
+      const pruned = cleanUrlRules(it.urlRules, it.urls);
+      if (pruned) it.urlRules = pruned;
+      else delete it.urlRules;
+    }
+  }
+  if (input.urlRules !== undefined) {
+    const cleaned = cleanUrlRules(input.urlRules, it.urls);
+    if (cleaned) it.urlRules = cleaned;
+    else delete it.urlRules;
+  }
+  if (typeof input.favorite === 'boolean') {
+    if (input.favorite) it.favorite = true;
+    else delete it.favorite;
   }
   if (input.folder !== undefined) {
     const f = str(input.folder, 100)?.trim();
@@ -520,7 +558,7 @@ function applyItem(person: string, v: StoredVault, input: ItemInput & { id?: unk
 /** The phone's own change (ios PasswordVaults.swift): it sealed the secret fields itself to the vault's public key
  *  (`fieldAad`), so a vault's secrets never pass the server in the clear, also for "never" vaults. `fields`: a sealed
  *  box sets a field, null removes it, a field left out stays. The rest (title, websites, folder) as in `putItem`. */
-export function putSealedItem(person: string, slug: unknown, input: { id?: unknown; kind?: unknown; title?: unknown; urls?: unknown; folder?: unknown; last4?: unknown; exp?: unknown; fields?: unknown }, now = Date.now()): StoredItem {
+export function putSealedItem(person: string, slug: unknown, input: { id?: unknown; kind?: unknown; title?: unknown; urls?: unknown; urlRules?: unknown; favorite?: unknown; folder?: unknown; last4?: unknown; exp?: unknown; fields?: unknown }, now = Date.now()): StoredItem {
   const v = mustRead(person, slug);
   const fields = (input.fields && typeof input.fields === 'object' ? input.fields : {}) as Record<string, unknown>;
   for (const [f, s] of Object.entries(fields)) {
@@ -532,7 +570,7 @@ export function putSealedItem(person: string, slug: unknown, input: { id?: unkno
   const known = typeof input.id === 'string' && v.items.some((i) => i.id === input.id);
   // A new value for an item already there: its fields reach `applyItem` sealed, so it checks only a new item.
   if (known && Object.values(fields).some((s) => s !== null)) mustOpen(person, v);
-  const it = applyItem(person, v, { kind: input.kind, title: input.title, urls: input.urls, folder: input.folder, ...(known ? { id: input.id } : {}) }, undefined, now, typeof input.id === 'string' && !known ? input.id : undefined);
+  const it = applyItem(person, v, { kind: input.kind, title: input.title, urls: input.urls, urlRules: input.urlRules, favorite: input.favorite, folder: input.folder, ...(known ? { id: input.id } : {}) }, undefined, now, typeof input.id === 'string' && !known ? input.id : undefined);
   const changes = Object.keys(fields).length > 0;
   if (known && changes && Object.keys(it.fields).length) {
     it.history = trimHistory([{ at: now, fields: { ...it.fields }, ...(it.agentSet ? { agent: true as const } : {}) }, ...(it.history ?? [])]);
@@ -589,19 +627,75 @@ export function putSealedSignin(person: string, slug: string, input: { id: strin
 export const newItemId = (): string => newId();
 
 export function phoneVaultsOf(person: string) {
-  return storedVaults(person).map((v) => ({
-    slug: v.slug,
-    name: v.name,
-    level: v.level,
-    publicKey: v.publicKey,
-    keep: v.keep ?? null,
-    from: v.from ?? null,
-    // How many keys the vault holds, so a phone never shows a vault full of keys as an empty one.
-    secrets: secretCount(v),
-    // Secrets (kind `secret`) stay off the phones for now: their apps list and edit website items only, and a phone
-    // that does not know the kind must never turn one into a login. Settings › Passwords and keys › Keys on the web has them.
-    items: v.items.filter((i) => i.kind !== 'secret').map((i) => ({ id: i.id, kind: i.kind, title: i.title, urls: i.urls, hosts: i.hosts, folder: i.folder ?? null, last4: i.last4 ?? null, exp: i.exp ?? null, updatedAt: i.updatedAt, archived: !!i.archivedAt, versions: i.history?.length ?? 0, fields: i.fields })),
-  }));
+  return storedVaults(person).map((v) => {
+    // A free vault's usernames: the server opens free vaults anyway (agents fill them), so the phones get them in the
+    // clear and can tell several logins of one site apart before any Face ID (AutoFill's list and the keyboard bar,
+    // the same `user` as `itemsOf`). Never for approval or never vaults: those open only on the devices.
+    let priv: Buffer | null = null;
+    if (v.level === 'free') {
+      const t = readVaultToken(person, v.slug);
+      try {
+        priv = t ? keyOfToken(t).priv : null;
+      } catch {
+        priv = null;
+      }
+    }
+    const had = freeNames.get(fileOf(person, v.slug));
+    const names = new Map<string, string>();
+    const userOf = (i: StoredItem): string | undefined => {
+      if (!priv || i.kind !== 'login') return undefined;
+      const box = i.fields.username;
+      const key = box ? `${i.id}|${box.epk}|${box.box}` : '';
+      try {
+        const name = (key ? had?.get(key) : undefined) ?? openField(person, v, priv, i, 'username') ?? '';
+        if (key) names.set(key, name);
+        return name;
+      } catch {
+        return undefined;
+      }
+    };
+    const items = v.items.filter((i) => i.kind !== 'secret').map((i) => {
+      const user = userOf(i);
+      return { id: i.id, kind: i.kind, title: i.title, urls: i.urls, hosts: i.hosts, urlRules: i.urlRules ?? null, favorite: !!i.favorite, lastUsedAt: i.lastUsedAt ?? null, folder: i.folder ?? null, last4: i.last4 ?? null, exp: i.exp ?? null, updatedAt: i.updatedAt, archived: !!i.archivedAt, versions: i.history?.length ?? 0, fields: i.fields, ...(user !== undefined ? { user } : {}) };
+    });
+    if (priv) freeNames.set(fileOf(person, v.slug), names);
+    else freeNames.delete(fileOf(person, v.slug));
+    return {
+      slug: v.slug,
+      name: v.name,
+      level: v.level,
+      publicKey: v.publicKey,
+      keep: v.keep ?? null,
+      from: v.from ?? null,
+      // How many keys the vault holds, so a phone never shows a vault full of keys as an empty one.
+      secrets: secretCount(v),
+      // Secrets (kind `secret`) stay off the phones for now: their apps list and edit website items only, and a phone
+      // that does not know the kind must never turn one into a login. Settings › Passwords and keys › Keys on the web has them.
+      items,
+    };
+  });
+}
+
+/** Records that the person filled or used an item (without altering updatedAt or password history). */
+export function recordItemUse(person: string, slug: unknown, id: unknown, now = Date.now()): boolean {
+  const v = mustRead(person, slug);
+  const it = v.items.find((i) => i.id === id && !i.archivedAt);
+  if (!it) return false;
+  // A use the phone queued while offline may come after a newer one: the last use never goes back.
+  it.lastUsedAt = Math.max(it.lastUsedAt ?? 0, now);
+  write(person, v);
+  return true;
+}
+
+/** Toggles an item's favorite state (without altering password history). */
+export function setItemFavorite(person: string, slug: unknown, id: unknown, favorite: boolean): boolean {
+  const v = mustRead(person, slug);
+  const it = v.items.find((i) => i.id === id);
+  if (!it) return false;
+  if (favorite) it.favorite = true;
+  else delete it.favorite;
+  write(person, v);
+  return true;
 }
 
 /** Deletes an item: into the archive (restorable), or for good with `archive: false`. */
@@ -629,7 +723,7 @@ export function restoreItem(person: string, slug: unknown, id: unknown): boolean
 }
 
 export function itemView(it: StoredItem, user?: string) {
-  return { id: it.id, archived: !!it.archivedAt, versions: it.history?.length ?? 0, kind: it.kind, title: it.title, urls: it.urls, hosts: it.hosts, folder: it.folder ?? null, last4: it.last4 ?? null, exp: it.exp ?? null, has: FIELDS.filter((f) => it.fields[f]), updatedAt: it.updatedAt, ...(user !== undefined ? { user } : {}) };
+  return { id: it.id, archived: !!it.archivedAt, versions: it.history?.length ?? 0, kind: it.kind, title: it.title, urls: it.urls, hosts: it.hosts, urlRules: it.urlRules ?? null, favorite: !!it.favorite, lastUsedAt: it.lastUsedAt ?? null, folder: it.folder ?? null, last4: it.last4 ?? null, exp: it.exp ?? null, has: FIELDS.filter((f) => it.fields[f]), updatedAt: it.updatedAt, ...(user !== undefined ? { user } : {}) };
 }
 
 /** An item's secrets: only for the person themself, only with the vault's token (a free vault, or one handed over). */
@@ -708,6 +802,11 @@ export function moveItems(person: string, from: unknown, ids: unknown, to: unkno
   return { moved: made.length, missing: unique.length - made.length };
 }
 
+/** Hears each move or copy (old item id → new one): settings kept by item id follow it (pwautofill.ts, "Don't sign in
+ *  automatically"). */
+const movedHooks: Array<(person: string, ids: Map<string, string>) => void> = [];
+export const onItemsMoved = (fn: (person: string, ids: Map<string, string>) => void) => void movedHooks.push(fn);
+
 /** The one way items leave a vault (moveItem, moveItems): each is read with the source's key and written into `dst`
  *  with its history; unless `copy`, it then goes from the source and its source key goes into `movedSources`. */
 function transferItems(person: string, src: StoredVault, dst: StoredVault, items: StoredItem[], copy = false): StoredItem[] {
@@ -716,6 +815,7 @@ function transferItems(person: string, src: StoredVault, dst: StoredVault, items
   const movedIds = new Set<string>();
   const movedSrc = new Set(src.movedSources ?? []);
   const out: StoredItem[] = [];
+  const newIds = new Map<string, string>();
   const now = Date.now();
   for (const it of items) {
     const s: Record<string, unknown> = {};
@@ -730,6 +830,8 @@ function transferItems(person: string, src: StoredVault, dst: StoredVault, items
         kind: it.kind,
         title: it.title,
         urls: it.urls.length ? it.urls : undefined,
+        urlRules: it.urlRules,
+        favorite: it.favorite,
         folder: it.folder,
         username: s.username,
         password: s.password,
@@ -758,11 +860,15 @@ function transferItems(person: string, src: StoredVault, dst: StoredVault, items
       if (history.length) made.history = trimHistory([...(made.history ?? []), ...history]);
     }
     if (it.agentSet) made.agentSet = true;
+    if (it.lastUsedAt) made.lastUsedAt = it.lastUsedAt;
+    newIds.set(it.id, made.id);
     if (it.source) movedSrc.add(it.source);
     movedIds.add(it.id);
     out.push(made);
   }
   write(person, dst);
+  // Before the item can be offered from its new vault: what the person set for its old id holds for the new one.
+  for (const fn of movedHooks) fn(person, newIds);
   publishIndex(person, dst);
   if (copy) return out;
   src.items = src.items.filter((it) => !movedIds.has(it.id));
@@ -925,6 +1031,7 @@ export function deleteVault(person: string, slug: unknown): boolean {
   const n = secretCount(v);
   if (n) throw new Error(`${v.name} still holds ${n === 1 ? '1 key or connector sign-in' : `${n} keys or connector sign-ins`}, so it was not deleted. Remove ${n === 1 ? 'it' : 'them'} first in Settings › Passwords and keys › Keys or Settings › Connectors.`);
   if (loginVaultsOf(person).some((x) => x.slug === v.slug && x.manager === 'taskdesk')) removeLoginVault(person, v.slug);
+  freeNames.delete(fileOf(person, v.slug));
   fs.rmSync(fileOf(person, v.slug), { force: true });
   return true;
 }
@@ -959,6 +1066,8 @@ export function overviewOf(person: string) {
     notes: live(v).filter((i) => i.kind === 'note').length,
     passkeys: live(v).filter((i) => i.kind === 'passkey').length,
     secrets: secretCount(v),
+    // Pinned items (Settings › Passwords and keys › Favorites counts them across the vaults).
+    favorites: live(v).filter((i) => i.favorite && i.kind !== 'secret').length,
     archived: v.items.length - live(v).length,
     onPhone: !!keepPhoneOf(person, v),
     onComputer: computersOf(person).some((m) => !!keepMacOf(person, v, m)),
@@ -1010,7 +1119,8 @@ function keepableCard(it: ImportedItem): ImportedItem {
 
 /** Imported items (pwimport.ts) into a vault. The same item imported again (same source id, or the same title,
  *  websites and username) is updated, not added twice. */
-/** `addOnly` (an agent's import): items already in the vault stay as they are (counted as skipped), only new ones go in. */
+/** `addOnly` (an agent's import): items already in the vault stay as they are (counted as skipped), only new ones go in,
+ *  marked as the agent's (`agentSet`). */
 export function importItems(person: string, slug: unknown, items: ImportedItem[], origin: string, addOnly = false, syncKey?: string): { added: number; updated: number; failed: number; kept?: number } {
   const v = mustRead(person, slug);
   mustOpen(person, v);
@@ -1036,7 +1146,9 @@ export function importItems(person: string, slug: unknown, items: ImportedItem[]
     }
     const it = keepableCard(raw);
     try {
-      const input: ItemInput = { kind: it.kind, title: it.title, urls: it.urls.length ? it.urls : undefined, folder: it.folder };
+      // An agent's import (`addOnly`, the only caller that sets it) marks its logins as the agent's, like its new item:
+      // never first in AutoFill, never sent by itself (pwautofill.ts, worker.js).
+      const input: ItemInput = { kind: it.kind, title: it.title, urls: it.urls.length ? it.urls : undefined, folder: it.folder, ...(addOnly ? { agent: true } : {}) };
       let synced: Record<string, string> | undefined;
       if (syncKey) {
         synced = {};
@@ -1294,7 +1406,8 @@ export function agentChange(person: string, a: { op?: string; vault?: string; it
   const input: ItemInput = { title: pick('title'), username: pick('username'), password: pick('password') ?? generated, otp: pick('otp'), notes: pick('notes'), ...(pick('url') !== undefined ? { urls: [pick('url')!] } : {}) };
   if (a.op === 'create') {
     if (!pick('url') && !pick('title')) throw new Error('create needs at least fields.url or fields.title.');
-    const it = putItem(person, v.slug, { kind: 'login', ...input });
+    // An agent's new login is the agent's (agentSet): AutoFill in Chrome never ranks it first nor sends it by itself.
+    const it = putItem(person, v.slug, { kind: 'login', ...input, agent: true });
     const can = v.level === 'never' ? ` ${v.name} is never used by agents, so you cannot fill it.` : ' Fill it with login_fill.';
     return { item: it.id, text: `Created "${it.title}" in ${v.name} (item_id ${it.id})${generated ? ' with a new strong password' : ''}.${can}`, line: `Saved the login "${it.title}" in ${v.name}${generated ? ' (new password)' : ''}` };
   }

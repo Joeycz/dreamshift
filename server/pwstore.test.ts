@@ -111,6 +111,8 @@ test('agent changes: create with a generated password, an edit keeps the history
   assert.match(made.text, /new strong password/);
   const first = pw.revealItem(P, 'agents', made.item).password!;
   assert.ok(first.length >= 24);
+  // M6: an agent's new login is the agent's (AutoFill in Chrome never ranks it first nor sends it by itself).
+  assert.equal(pw.storedVaults(P).find((x) => x.slug === 'agents')!.items.find((i) => i.id === made.item)!.agentSet, true);
   pw.agentChange(P, { op: 'edit', vault: 'agents', item_id: made.item, fields: { password: PASSWORD } });
   assert.equal(pw.revealItem(P, 'agents', made.item).password, PASSWORD);
   const stored = pw.storedVaults(P).find((x) => x.slug === 'agents')!.items.find((i) => i.id === made.item)!;
@@ -178,6 +180,11 @@ test("an agent's import only adds: an item already there stays as it is", () => 
   pw.importItems(P, v.slug, items, 'chrome-csv');
   assert.deepEqual(pw.importItems(P, v.slug, [{ ...items[0], password: 'two' }], 'chrome-csv', true), { added: 0, updated: 0, failed: 0, kept: 1 });
   assert.equal(pw.revealItem(P, v.slug, pw.itemsOf(P, v.slug)[0].id).password, 'one');
+  // A new one from the agent's import is the agent's; the person's own import is not.
+  assert.equal(pw.importItems(P, v.slug, [{ kind: 'login' as const, title: 'Bank', urls: ['https://bank.example.com'], username: 'mallory', password: 'three' }], 'chrome-csv', true).added, 1);
+  const byTitle = (t: string) => pw.storedVaults(P).find((x) => x.slug === v.slug)!.items.find((i) => i.title === t)!;
+  assert.equal(byTitle('Bank').agentSet, true);
+  assert.equal(byTitle('Shop').agentSet, undefined);
 });
 
 test("the Mac's item-vault sync never takes a Dreamshift vault's name", () => {
@@ -368,4 +375,37 @@ test('cleanPasskey keeps a long user name and display name whole at 200 characte
   });
   assert.equal(p.userName, 'a'.repeat(199));
   assert.equal(p.userDisplayName, 'd'.repeat(199));
+});
+
+test('the phone page carries the usernames of free vaults only, so AutoFill tells accounts apart before Face ID', () => {
+  sl.setPhoneKey(P, phonePub, undefined);
+  const free = pw.createVault(P, { name: 'Usernames free', level: 'free' });
+  const asks = pw.createVault(P, { name: 'Usernames asks', level: 'approval' });
+  const never = pw.createVault(P, { name: 'Usernames never', level: 'never' });
+  const a = pw.putItem(P, free.slug, { title: 'accounts.google.com', urls: ['https://accounts.google.com/'], username: 'lee.family@example.com', password: PASSWORD });
+  const b = pw.putItem(P, free.slug, { title: 'No name', urls: ['https://example.com'], password: PASSWORD });
+  const n = pw.putItem(P, free.slug, { kind: 'note', title: 'A note', notes: 'text' });
+  const c = pw.putItem(P, asks.slug, { title: 'Google', urls: ['https://accounts.google.com'], username: 'sam@example.com', password: PASSWORD });
+  const d = pw.putItem(P, never.slug, { title: 'Google', urls: ['https://accounts.google.com'], username: 'sam@example.org', password: PASSWORD });
+  const page = pw.phoneVaultsOf(P);
+  const item = (slug: string, id: string) => page.find((v) => v.slug === slug)!.items.find((i) => i.id === id) as Record<string, unknown>;
+  assert.equal(item(free.slug, a.id).user, 'lee.family@example.com');
+  assert.equal(item(free.slug, b.id).user, '');
+  assert.equal('user' in item(free.slug, n.id), false);
+  // Approval and never vaults open only on the devices: no username, and nothing of it in the whole answer.
+  assert.equal('user' in item(asks.slug, c.id), false);
+  assert.equal('user' in item(never.slug, d.id), false);
+  const all = JSON.stringify(page);
+  assert.ok(!all.includes('sam@example.com') && !all.includes('sam@example.org'));
+  assert.ok(!all.includes(PASSWORD));
+});
+
+test('a use the phone sent late never moves the last use back', () => {
+  const v = pw.createVault(P, { name: 'Used late', level: 'free' });
+  const it = pw.putItem(P, v.slug, { title: 'Site', urls: ['https://example.com'], username: 'u', password: PASSWORD });
+  assert.equal(pw.recordItemUse(P, v.slug, it.id, 2_000), true);
+  assert.equal(pw.recordItemUse(P, v.slug, it.id, 1_000), true);
+  const shown = pw.phoneVaultsOf(P).find((x) => x.slug === v.slug)!.items.find((i) => i.id === it.id)!;
+  assert.equal(shown.lastUsedAt, 2_000);
+  assert.equal(pw.recordItemUse(P, v.slug, 'nosuchitem', 3_000), false);
 });

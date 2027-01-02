@@ -28,7 +28,7 @@
       "SessionMenu(",
       "TaskRowMenu("
     ],
-    "review": "Residential IP keeps Remove as a swipe and context menu on iOS. The web and Android row buttons restore the same default route.",
+    "review": "2027-01-02 (password manager): the iPhone's vault list adds a leading swipe Favorite/Unfavorite on an item row; web and Android reach it through the star in the item's view. Residential IP keeps Remove as a swipe on iOS, a row button on web and Android. The swipe stays a touch gesture.",
     "decision": "Main interface review 2026-12-16, exc-touch / row.swipe"
   },
   "interface.search.palette": {
@@ -111,7 +111,7 @@
       "Pending.Mac"
     ],
     "decision": "Main interface review 2026-12-16, exc-phone-keys / approval.mac",
-    "review": "2026-12-28 (removed server data): the iPhone keeps the Mac guard's settings per server and deletes them with a removed server, as Android; which devices offer, sign or approve a guard grant is unchanged."
+    "review": "2027-01-02 (password AutoFill): MacGuard.swift reaches the Secure Enclave through DeviceKey.swift, whose software key exists only in Debug simulator builds started with -simEnclave 1 (the live AutoFill test in CI); which devices offer, sign or approve a guard grant is unchanged."
   },
   "interface.approval.ask-phone": {
     "on": [
@@ -181,7 +181,7 @@
       "Developer install"
     ],
     "decision": "Previously approved in settings.actions.json at 1d3cab0e2",
-    "review": "2026-12-17 (TAS-719): the rename Taskdesk → Dreamshift changes only the name in texts on every client (labels, prompts, notifications); which devices offer, sign or approve this, and how, is unchanged."
+    "review": "2027-01-02 (password AutoFill): the desktop app's developer install also takes the extension's AutoFill files and accepts only addresses on this computer; the .zip download stays web-only and the phones still offer Developer install on your computer."
   },
   "settings.places.phone-pair": {
     "on": [

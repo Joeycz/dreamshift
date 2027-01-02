@@ -156,3 +156,41 @@ export async function waitConnected(server, status, { wait = CONNECT_WAIT_MS, sl
   }
   return s?.error || 'unreachable'
 }
+
+// ---------- the bridge token, where no content script reaches it ----------
+// chrome.storage.local is readable by the extension's content scripts too (they run in every page's renderer). The
+// token lives in the extension origin's own IndexedDB instead: only the service worker reads it, the confirm page writes
+// it, Disconnect deletes it. A token an older version kept in chrome.storage.local moves here once (background.js
+// loadCfg). `idb` is injectable for tests.
+const TOKEN_DB = 'dreamshift'
+const TOKEN_STORE = 'keys'
+const TOKEN_KEY = 'bridgeToken'
+function tokenDb(idb = globalThis.indexedDB) {
+  return new Promise((resolve, reject) => {
+    const r = idb.open(TOKEN_DB, 1)
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(TOKEN_STORE)) r.result.createObjectStore(TOKEN_STORE) }
+    r.onsuccess = () => resolve(r.result)
+    r.onerror = () => reject(r.error)
+  })
+}
+async function tokenOp(mode, fn, idb) {
+  const db = await tokenDb(idb)
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(TOKEN_STORE, mode)
+      const req = fn(tx.objectStore(TOKEN_STORE))
+      tx.oncomplete = () => resolve(req?.result)
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally {
+    db.close()
+  }
+}
+/** The saved bridge token, or ''. */
+export async function readToken(idb) {
+  const v = await tokenOp('readonly', (st) => st.get(TOKEN_KEY), idb)
+  return typeof v === 'string' ? v : ''
+}
+export const saveToken = (token, idb) => tokenOp('readwrite', (st) => st.put(String(token), TOKEN_KEY), idb)
+export const clearToken = (idb) => tokenOp('readwrite', (st) => st.delete(TOKEN_KEY), idb)

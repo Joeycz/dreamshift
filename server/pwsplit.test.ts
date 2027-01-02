@@ -281,3 +281,43 @@ test('moveItem keeps a moved login out of the vault it left when the same export
   assert.equal(pw.itemsOf(P, free.slug).some((i) => i.title === 'Bank'), false);
   assert.equal(pw.itemsOf(P, prot.slug).filter((i) => i.title === 'Bank').length, 1);
 });
+
+test('a moved login keeps what the person set: website rules, favorite, last use, no automatic sign-in', async () => {
+  const { getSettings, saveSettings } = await import('./settings.ts');
+  const { autofillRows } = await import('./pwautofill.ts');
+  const from = pw.createVault(P, { name: 'Rules Free', level: 'free' });
+  const to = pw.createVault(P, { name: 'Rules Protected', level: 'approval' });
+  const site = 'https://rules.example';
+  const make = () => {
+    const it = pw.putItem(P, from.slug, { title: 'Rules', urls: [site], urlRules: { [site]: 'never' }, username: 'alice', password: ['rules', 'pw'].join('-') } as Parameters<typeof pw.putItem>[2]);
+    pw.setItemFavorite(P, from.slug, it.id, true);
+    pw.recordItemUse(P, from.slug, it.id, 1_700_000_000_000);
+    saveSettings({ noAutoSignIn: [...getSettings(P).noAutoSignIn, it.id] }, P);
+    return it.id;
+  };
+  const check = (id: string) => {
+    const it = pw.storedVaults(P).find((v) => v.slug === to.slug)!.items.find((i) => i.id === id)!;
+    assert.deepEqual(it.urlRules, { [site]: 'never' });
+    assert.equal(it.favorite, true);
+    assert.equal(it.lastUsedAt, 1_700_000_000_000);
+    assert.ok(getSettings(P).noAutoSignIn.includes(id));
+    assert.equal(autofillRows(P, site).rows.length, 0, 'still never on this website');
+  };
+  const agent = pw.agentChange(P, { op: 'move', vault: from.slug, item_id: make(), to: to.slug });
+  check(agent.item!);
+  const before = new Set(pw.itemsOf(P, to.slug).map((i) => i.id));
+  pw.moveItems(P, from.slug, [make()], to.slug);
+  check(pw.itemsOf(P, to.slug).find((i) => !before.has(i.id))!.id);
+});
+
+test('the usernames of a free vault are opened once, and none is kept when the vault stops being free', () => {
+  const v = pw.createVault(P, { name: 'Names', level: 'free' });
+  const it = pw.putItem(P, v.slug, { title: 'N', urls: ['https://names.example'], username: 'first', password: ['n', 'pw'].join('-') });
+  const user = () => (pw.phoneVaultsOf(P).find((x) => x.slug === v.slug)!.items[0] as { user?: string }).user;
+  assert.equal(user(), 'first');
+  assert.equal(user(), 'first');
+  pw.putItem(P, v.slug, { id: it.id, username: 'second' });
+  assert.equal(user(), 'second', 'a change shows at once');
+  pw.setLevel(P, v.slug, 'approval');
+  assert.equal(user(), undefined);
+});

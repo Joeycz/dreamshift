@@ -107,6 +107,10 @@ final class PasswordVaultTests: XCTestCase {
         XCTAssertNil(change["urls"])
         XCTAssertEqual((change["fields"] as? [String: Any])?.keys.sorted(), ["password"])
         XCTAssertEqual(try PwCrypto.open(field(change, "password"), key: key, person: c.person, vault: c.vault, item: id, field: "password"), "n3w-pw")
+        // A new website goes along as one address to add, never as this phone's copy of the whole list.
+        let moved = try PwSave.body(person: c.person, vault: v, title: "x", url: "https://login.example.com", user: "casey", password: "n3w-pw", existing: item)
+        XCTAssertNil(moved["urls"])
+        XCTAssertEqual(moved[PwShared.addUrlField] as? String, "https://login.example.com")
         XCTAssertThrowsError(try PwSave.body(person: c.person, vault: v, title: "x", url: nil, user: "u", password: ""))
         XCTAssertEqual(PwSave.suggested(PwPage(person: c.person, vaults: [empty, v]), site: "example.com")?.items.count, 1)
     }

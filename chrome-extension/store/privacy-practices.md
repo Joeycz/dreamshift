@@ -2,7 +2,7 @@
 
 ## Single purpose
 
-Connect this Chrome to the person's own Dreamshift server, so that the person's Dreamshift agents can open, read and operate browser tabs in the background on the person's behalf.
+Connect this Chrome to the person's own Dreamshift server and its desktop app, so that the person's Dreamshift agents can open, read and operate browser tabs in the background on the person's behalf, and the person can sign in to websites with the logins kept in their own Dreamshift.
 
 ## Permission justifications
 
@@ -12,9 +12,9 @@ Connect this Chrome to the person's own Dreamshift server, so that the person's 
 
 **alarms**: Keeps the connection to the person's Dreamshift alive: a 30-second alarm reconnects the WebSocket after the service worker was stopped or the network changed.
 
-**storage**: Stores the address of the person's Dreamshift server and its access token in chrome.storage.local after the person allows the connection. Disconnect removes both.
+**storage**: Stores the address of the person's Dreamshift server in chrome.storage.local after the person allows the connection, and the sign-in state of a tab in chrome.storage.session. The server's access token is kept in the extension's own IndexedDB (read only by the extension's service worker; content scripts cannot reach it). Disconnect removes both.
 
-**Host permissions**: none. The extension requests no host permissions and injects no content scripts.
+**Host permissions**: no `host_permissions` entry. The content scripts are declared for `https://*/*` and `http://*/*`, in all frames (`all_frames`), which the Chrome Web Store counts as access to all sites. Justification: the person's sign-in pages can be on any website, and a sign-in form often sits in a frame of the site's own page. What the scripts do there: in the top frame and in frames of the top page's own origin only (they stop at once in a frame of another origin), on https pages, and on http pages only when the address is this computer (localhost, 127.0.0.1) or a private network address (10.x, 172.16-31.x, 192.168.x, 169.254.x, 100.64-127.x, fc00::/7, fe80::/10: a router, a NAS, a printer's admin page); on any other http page they stop at once and do nothing (Chrome's match patterns cannot name private address ranges, so `http://*/*` is declared and the script checks the address first). They find sign-in fields (username, password, one-time code) and show a small prompt to sign in with one of the person's own Dreamshift logins. They read nothing else of the page and send only the page's origin (scheme, host and port: never the path, query or page content) to the Dreamshift desktop app on this computer (127.0.0.1), which opens the chosen login after the person's confirmation (Touch ID, Windows Hello or the app's dialog) and gives its values back only to that page. They offer nothing on sign-up or change-password pages, and nothing in a tab an agent is using (the service worker answers such a tab with nothing).
 
 **web_accessible_resources (connect.html)**: Dreamshift's own web page opens the extension's confirm page (`chrome-extension://<id>/connect.html#...`) when the person clicks Connect. The page only reads its own address fragment and shows the confirm question; it reads nothing from the page that opened it. It refuses to work inside a frame (`frame-ancestors 'none'` in the extension's CSP, plus a check in the page) or outside a tab of its own, shows the server's host and port, keeps its Connect button off for a second after it becomes visible, and asks a second time before it replaces an existing connection.
 
@@ -25,9 +25,9 @@ Connect this Chrome to the person's own Dreamshift server, so that the person's 
 What the extension handles, only between the person's Chrome and the person's own Dreamshift server:
 
 - **Website content**: yes. Page content and screenshots of tabs an agent uses go to the person's own Dreamshift server.
-- **Web history**: yes. Addresses and titles of open tabs go to the person's own Dreamshift server.
+- **Web history**: yes. Addresses and titles of open tabs go to the person's own Dreamshift server; for AutoFill, the origin (scheme, host, port) of a sign-in page goes through the desktop app on this computer to the person's own Dreamshift server, to find that site's logins, and the tab's title to the desktop app only (its confirmation names the tab).
 - **User activity**: yes. Clicks and keystrokes the agent sends to a tab.
-- **Authentication information**: the access token for the person's own Dreamshift server, stored locally.
+- **Authentication information**: the access token for the person's own Dreamshift server, stored locally; the username, password and one-time code of a login the person picks, filled into that page only (they come from the person's own desktop app and are not stored by the extension).
 - Personally identifiable, health, financial, personal communications, location: not collected by the extension. (A page an agent opens can show such data; it goes only to the person's own server, like the rest of the page content.)
 
 Certifications (all true):

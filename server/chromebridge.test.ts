@@ -606,6 +606,50 @@ class FakeSocket {
   }
 }
 
+/** A small IndexedDB for the extension's tests (the subset shared.js uses: open, one store, get, put, delete). */
+function fakeIndexedDb() {
+  const dbs = new Map<string, Map<string, Map<string, unknown>>>();
+  const later = (f: () => void) => setTimeout(f, 0);
+  return {
+    dbs,
+    open(name: string) {
+      const req: Record<string, unknown> & { onupgradeneeded?: () => void; onsuccess?: () => void; onerror?: () => void } = {};
+      later(() => {
+        const fresh = !dbs.has(name);
+        if (fresh) dbs.set(name, new Map());
+        const stores = dbs.get(name)!;
+        const db = {
+          objectStoreNames: { contains: (n: string) => stores.has(n) },
+          createObjectStore: (n: string) => void stores.set(n, new Map()),
+          transaction(n: string) {
+            const st = stores.get(n)!;
+            const tx: { oncomplete?: () => void; onerror?: () => void; onabort?: () => void; error: null; objectStore: () => unknown } = {
+              error: null,
+              objectStore: () => {
+                const op = (f: () => unknown) => {
+                  const r: { result?: unknown } = {};
+                  later(() => {
+                    r.result = f();
+                    tx.oncomplete?.();
+                  });
+                  return r;
+                };
+                return { get: (k: string) => op(() => st.get(k)), put: (v: unknown, k: string) => op(() => void st.set(k, v)), delete: (k: string) => op(() => void st.delete(k)) };
+              },
+            };
+            return tx;
+          },
+          close() {},
+        };
+        req.result = db;
+        if (fresh) req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+}
+
 /**
  * Loads a copy of background.js with a configured server. `get` replaces storage reads (a slow cold start), `attach`
  * the debugger's attach. Its intervals and the 3 s retry are collected, not run: the test fires them. `boot` loads a
@@ -615,10 +659,11 @@ async function fakeExtension(opts: { tabs?: Tab[]; get?: () => Promise<Record<st
   const extDir = path.join(import.meta.dirname, '../chrome-extension/extension');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-ext-bg-'));
   for (const f of ['background.js', 'shared.js']) fs.copyFileSync(path.join(extDir, f), path.join(dir, f));
+  fs.cpSync(path.join(extDir, 'autofill'), path.join(dir, 'autofill'), { recursive: true }); // background.js imports autofill/worker.js
   fs.writeFileSync(path.join(dir, 'config.js'), 'export const CONFIG = {}\n');
   const store: Record<string, unknown> = { server: 'ws://127.0.0.1:5270/chromebridge', token: 'a'.repeat(48), off: false };
   const tabs = opts.tabs ?? [];
-  const on = { changed: [] as ((c: Changes, area: string) => void)[], alarm: [] as (() => void)[], startup: [] as (() => void)[], message: null as null | ((m: unknown, s: { id: string }, reply: Reply) => unknown) };
+  const on = { changed: [] as ((c: Changes, area: string) => void)[], alarm: [] as (() => void)[], startup: [] as (() => void)[], created: [] as ((t: unknown) => void)[], removed: [] as ((id: number) => void)[], message: null as null | ((m: unknown, s: { id: string; tab?: { id: number }; url?: string; origin?: string; frameId?: number }, reply: Reply) => unknown) };
   const intervals: (() => void)[] = [];
   const retries: (() => void)[] = [];
   const attached: number[] = [];
@@ -643,7 +688,8 @@ async function fakeExtension(opts: { tabs?: Tab[]; get?: () => Promise<Record<st
   let nextTab = 10;
   const none = { addListener() {} };
   const chrome = {
-    storage: { local, onChanged: { addListener: (fn: (c: Changes, area: string) => void) => on.changed.push(fn) } },
+    // `session` is AutoFill's (autofill/worker.js).
+    storage: { local, session: { get: async () => ({}), set: async () => {}, remove: async () => {} }, onChanged: { addListener: (fn: (c: Changes, area: string) => void) => on.changed.push(fn) } },
     runtime: { id: 'ext-test-id', getManifest: () => ({ version: '1000.0.0' }), onMessage: { addListener: (fn: typeof on.message) => (on.message = fn) }, onStartup: { addListener: (fn: () => void) => on.startup.push(fn) }, onInstalled: none, reload() {} },
     alarms: { create() {}, onAlarm: { addListener: (fn: () => void) => on.alarm.push(fn) } },
     debugger: {
@@ -664,17 +710,19 @@ async function fakeExtension(opts: { tabs?: Tab[]; get?: () => Promise<Record<st
       get: async () => null,
       async reload() {},
       async remove() {},
-      onCreated: none,
+      onCreated: { addListener: (fn: (t: unknown) => void) => on.created.push(fn) },
       onUpdated: none,
-      onRemoved: none,
+      onRemoved: { addListener: (fn: (id: number) => void) => on.removed.push(fn) },
     },
   };
   const g = globalThis as Record<string, unknown>;
-  const orig = { chrome: g.chrome, WebSocket: g.WebSocket, setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
+  const idb = fakeIndexedDb();
+  const orig = { chrome: g.chrome, WebSocket: g.WebSocket, indexedDB: g.indexedDB, setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
   const flush = () => new Promise<void>((r) => orig.setTimeout(r, 20));
   FakeSocket.all = [];
   g.chrome = chrome;
   g.WebSocket = FakeSocket;
+  g.indexedDB = idb;
   globalThis.setInterval = ((fn: () => void) => (intervals.push(fn), 0)) as unknown as typeof setInterval;
   globalThis.setTimeout = ((fn: () => void, ms?: number) => (ms === 3000 ? (retries.push(fn), 0) : orig.setTimeout(fn, ms))) as unknown as typeof setTimeout;
   let boots = 0;
@@ -687,17 +735,27 @@ async function fakeExtension(opts: { tabs?: Tab[]; get?: () => Promise<Record<st
     retries,
     local,
     flush,
+    /** The token where the extension keeps it, its own IndexedDB. */
+    token: () => idb.dbs.get('dreamshift')?.get('keys')?.get('bridgeToken'),
+    /** An AutoFill pick in a page of `tab`: null where an agent drives the tab. */
+    pickIn: (tab: number, born = Date.now() + 1000) =>
+      new Promise<Record<string, unknown> | null>((r) => {
+        on.message!({ type: 'af', op: 'pick', vault: 'everyday', id: 'a'.repeat(26), kind: 'username', born }, { id: 'ext-test-id', tab: { id: tab }, url: 'https://example.com/login', origin: 'https://example.com', frameId: 0 }, r as Reply);
+      }),
+    /** A tab the person's page opened, and a tab that closed. */
+    opened: async (id: number, openerTabId: number) => { tabs.push({ id, targetId: `target-${id}`, url: 'https://example.com', title: 'Tab' }); for (const fn of on.created) fn({ id, openerTabId }); await flush(); },
+    closed: (id: number) => on.removed.forEach((fn) => fn(id)),
     /** The listeners a background tick, an alarm or a browser start runs. */
     wake: () => [...intervals, ...on.alarm, ...on.startup].forEach((fn) => fn()),
     send: (m: Record<string, unknown>, reply: Reply = () => {}) => on.message!(m, { id: 'ext-test-id' }, reply),
     ask: (m: Record<string, unknown>) => new Promise<Record<string, unknown>>((r) => ext.send(m, r as Reply)),
     async boot(settle = true) {
-      on.changed.length = on.alarm.length = on.startup.length = intervals.length = 0;
+      on.changed.length = on.alarm.length = on.startup.length = on.created.length = on.removed.length = intervals.length = 0;
       await import(new URL(`file://${path.join(dir, 'background.js')}?boot=${++boots}`).href);
       if (settle) await flush();
     },
     dispose() {
-      Object.assign(g, { chrome: orig.chrome, WebSocket: orig.WebSocket });
+      Object.assign(g, { chrome: orig.chrome, WebSocket: orig.WebSocket, indexedDB: orig.indexedDB });
       globalThis.setInterval = orig.setInterval;
       globalThis.setTimeout = orig.setTimeout;
       fs.rmSync(dir, { recursive: true, force: true });
@@ -721,15 +779,43 @@ test('extension: switching servers detaches the debugger and the new server inhe
   try {
     await ext.boot();
     const a = ext.sockets[0];
+    // L9: a token an older version kept in chrome.storage.local (which content scripts can read) moved into the
+    // worker's own IndexedDB, once, without a reconnect; the bridge uses it from there.
+    assert.deepEqual([ext.store.token, ext.token()], [undefined, 'a'.repeat(48)]);
+    assert.ok(a.url.includes('a'.repeat(48)));
     a.open();
     await ext.flush();
     await agentTab(ext, a, 1, 10);
     assert.deepEqual(ext.attached, [10]);
+    // H1: AutoFill gives an agent's tab nothing (a pick there is refused before the desktop app is asked); the person's
+    // own tab still gets an answer (here: no desktop app on this server's path).
+    assert.equal(await ext.pickIn(10, 1), null, 'the agent\'s tab');
+    assert.equal((await ext.pickIn(99))?.act, 'notice', 'the person\'s tab');
 
     await ext.local.set({ server: 'ws://127.0.0.1:5271/chromebridge', token: 'b'.repeat(48), off: false });
     await ext.flush();
     assert.deepEqual(ext.detached, [10], 'switching servers detaches chrome.debugger');
+    assert.equal(await ext.pickIn(10, 1), null, 'a minute after the agent let go: still nothing');
+    // Later: a page that was there with the agent stays without (a script it left would read the field), a new one is the person's.
+    const realNow = Date.now;
+    const later = realNow() + 120_000;
+    Date.now = () => later;
+    try {
+      assert.equal(await ext.pickIn(10, 1), null, 'the document the agent was in');
+      // That page opens the sign-in in a new tab: it could read it there too, until it is gone itself.
+      await ext.opened(20, 10);
+      await ext.opened(21, 20);
+      for (const t of [20, 21]) assert.equal(await ext.pickIn(t, later - 1000), null, 'opened from the page the agent was in');
+      assert.equal((await ext.pickIn(10, later - 1000))?.act, 'notice', 'loaded again after the agent left');
+      assert.equal((await ext.pickIn(20, later - 1000))?.act, 'notice', 'the page that opened it is gone');
+      await ext.opened(22, 10);
+      assert.equal((await ext.pickIn(22, later - 1000))?.act, 'notice', 'opened from the person\'s own page');
+    } finally {
+      Date.now = realNow;
+    }
     const b = ext.sockets[1];
+    assert.deepEqual([ext.store.token, ext.token()], [undefined, 'b'.repeat(48)], 'the new token too');
+    assert.ok(b.url.includes('b'.repeat(48)));
     b.open();
     await ext.flush();
     b.receive({ cid: 1, id: 10, method: 'Target.getTargets' });
@@ -748,6 +834,7 @@ test('extension: switching servers detaches the debugger and the new server inhe
     assert.equal(ext.sockets.length, 2, 'no reconnect between set({off:true}) and remove()');
     assert.deepEqual(ext.detached, [10, 11]);
     assert.deepEqual([st.configured, st.connected, st.claims, st.tabs], [false, false, [], 0]);
+    assert.equal(ext.token(), undefined, 'Disconnect deletes the token');
   } finally {
     ext.dispose();
   }
@@ -922,4 +1009,20 @@ test('shareChromeTab: two chats sharing one sleeping tab at once: only one of th
   assert.deepEqual(res.map((r) => (r.status === 'fulfilled' ? 'ok' : (r.reason as { status?: number }).status)), ['ok', 409]);
   ext.close();
   srv.close();
+});
+
+test('the bridge token lives in the extension\'s own IndexedDB: saved, read, deleted; content scripts never read it (L9)', async () => {
+  const ext = await import(new URL('../chrome-extension/extension/shared.js', import.meta.url).href);
+  const idb = fakeIndexedDb();
+  assert.equal(await ext.readToken(idb), '');
+  await ext.saveToken('t'.repeat(48), idb);
+  assert.equal(await ext.readToken(idb), 't'.repeat(48));
+  await ext.clearToken(idb);
+  assert.equal(await ext.readToken(idb), '');
+  // The confirm page writes it there, never into chrome.storage.local; no page or content script reads storage.local for it.
+  const dir = path.join(import.meta.dirname, '../chrome-extension/extension');
+  const connect = fs.readFileSync(path.join(dir, 'connect.js'), 'utf8');
+  assert.match(connect, /saveToken\(j\.token\)/);
+  assert.doesNotMatch(connect, /storage\.local\.set\(\{[^}]*token/);
+  for (const f of ['autofill/content.js', 'autofill/prompt.js', 'autofill/detect.js']) assert.doesNotMatch(fs.readFileSync(path.join(dir, f), 'utf8'), /chrome\.storage|bridgeToken|readToken|indexedDB/, f);
 });

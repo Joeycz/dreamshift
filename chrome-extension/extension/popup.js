@@ -1,4 +1,4 @@
-import { bridgeErrorText, hostOf, parseCode, shouldRetry } from './shared.js'
+import { bridgeErrorText, clearToken, hostOf, parseCode, shouldRetry } from './shared.js'
 
 const $ = (id) => document.getElementById(id)
 
@@ -46,6 +46,7 @@ $('reconnect').addEventListener('click', async () => {
 $('disconnect').addEventListener('click', async () => {
   await chrome.storage.local.set({ off: true })
   await chrome.storage.local.remove(['server', 'token'])
+  await clearToken().catch(() => {})
   await chrome.runtime.sendMessage({ type: 'reconnect' }).catch(() => null)
   await render()
 })

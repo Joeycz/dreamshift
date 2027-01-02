@@ -103,6 +103,7 @@ class PasswordsTest {
         assertEquals("https://github.com", PwSave.urlFor("com.android.chrome", "www.github.com"))
         assertEquals("androidapp://com.example.app", PwSave.urlFor("com.example.app", "github.com"))
         assertEquals(null, PwSave.urlFor("com.android.chrome", null))
+        assertEquals(null, PwSave.urlFor("com.example.browser", null, browser = true)) // a browser on no list
         // A new login: its own id (in every field's AAD), both fields sealed to the vault, nothing in the clear.
         val body = PwSave.body(raw.person, v, "Example app", "androidapp://com.example.app", " casey ", "s3cret-pw")
         val id = body["id"] as String
@@ -126,16 +127,22 @@ class PasswordsTest {
         val change = PwSave.body(raw.person, v, "ignored", "https://example.com", name, "n3w-pw", existing = login)
         assertEquals(login.id, change["id"])
         assertEquals(null, change["title"])
-        assertEquals(listOf("androidapp://com.example.app", "https://example.com"), change["urls"])
+        // The new address alone: the login's list is put together when the save goes out.
+        assertEquals(null, change["urls"])
+        assertEquals("https://example.com", change[PwSave.ADD_URL])
+        assertEquals(null, PwSave.body(raw.person, v, "ignored", "androidapp://com.example.app", name, "n3w-pw", existing = login)[PwSave.ADD_URL])
         @Suppress("UNCHECKED_CAST") val changed = change["fields"] as Map<String, Map<String, Any?>>
         assertEquals(setOf("password"), changed.keys)
         assertEquals("n3w-pw", PwKeys.openField(key, v.publicKey, login.id, "password", sealed(changed.getValue("password"))))
         assertTrue(runCatching { PwSave.body(raw.person, v, "x", null, "u", "") }.isFailure)
         // The vault offered first holds a login for this app.
         assertEquals(v, PwSave.suggestedVault(list.vaults, mapOf(v.slug to all.getValue(v.slug).copy(items = listOf(login))), "com.example.app", null))
-        // A login over two screens: the username from the first, the password from the last.
+        // A login over two screens: the password from the last screen with one, the username nearest before it.
         assertEquals("casey" to "pw2", Fields.loginOf(listOf("casey" to null, null to "pw1", null to "pw2")))
         assertEquals(null, Fields.loginOf(listOf("casey" to null)))
+        // A browser tab that first filled another sign-in's email page, then a sign-up: the sign-up's own email.
+        assertEquals("sam@example.net" to "new-pw", Fields.loginOf(listOf("alex@example.com" to null, "sam@example.net" to null, null to "new-pw")))
+        assertEquals("sam@example.net" to "new-pw", Fields.loginOf(listOf("alex@example.com" to null, "sam@example.net" to "new-pw", null to null)))
     }
 
     @Test
@@ -277,6 +284,88 @@ class PasswordsTest {
     }
 
     @Test
+    fun alwaysAllowLinksOnlyWhatMatchesAgain() {
+        PwMatch.browserCerts(File("src/main/res/raw/privileged_browsers.json").readText())
+        val page = PwMatch.linkUrl("www.example.com", "com.android.chrome", web = false)!!
+        assertEquals("https://example.com", page)
+        assertTrue(PwMatch.score(login(page), "com.android.chrome", "www.example.com") > 0)
+        val app = PwMatch.linkUrl(null, "com.Example.App", web = false)!!
+        assertEquals("androidapp://com.example.app", app)
+        assertTrue(PwMatch.score(login(app), "com.example.app", null) > 0)
+        // A known browser whose key is not on the list has no address here, and its own package would never match.
+        assertEquals(null, PwMatch.linkUrl(null, "com.huawei.browser", web = false))
+        // A web page with an untrusted address in any app: the app's link would stand for every page in it.
+        assertEquals(null, PwMatch.linkUrl(null, "com.example.app", web = true))
+        assertEquals(null, PwMatch.linkUrl(" ", null, web = false))
+    }
+
+    private fun obj(s: String) = json.parseToJsonElement(s).jsonObject
+    private fun pageOf(vararg items: PwItem) = PwPage("p", listOf(dev.taskdesk.mobile.vault.PwPageVault("work", items = items.toList())))
+
+    @Test
+    fun aLinkedSiteIsAddedToTheNewestList() {
+        val id = "a".repeat(26)
+        val link = obj("""{"vault":"work","id":"$id","addUrl":"https://new.example.net","fields":{}}""")
+        // The phone last saw old.example.org too; someone removed it since: it stays removed.
+        val sent = PwSave.withNewestUrls(link, pageOf(login("https://example.com")))!!
+        assertEquals("""["https://example.com","https://new.example.net"]""", sent["urls"].toString())
+        assertFalse(PwSave.ADD_URL in sent)
+        // Nothing left to do: the login has the site by now, is gone or is full.
+        assertEquals(null, PwSave.withNewestUrls(link, pageOf(login("https://new.example.net"))))
+        assertEquals(null, PwSave.withNewestUrls(link, pageOf()))
+        assertEquals(null, PwSave.withNewestUrls(link, pageOf(login(*Array(10) { "https://s$it.example.com" }))))
+        // "Never" for the site wins over the link.
+        val never = login("https://new.example.net").copy(urlRules = mapOf("https://new.example.net" to "never"))
+        assertEquals(null, PwSave.adding("https://new.example.net", never))
+        // A new password still goes, without the address; a save without one is left as it is.
+        val change = obj("""{"vault":"work","id":"$id","addUrl":"https://new.example.net","fields":{"password":{"v":1}}}""")
+        assertEquals(setOf("vault", "id", "fields"), PwSave.withNewestUrls(change, pageOf(login("https://new.example.net")))!!.keys)
+        val plain = obj("""{"vault":"work","id":"$id","urls":["https://a.example"],"fields":{}}""")
+        assertEquals(plain, PwSave.withNewestUrls(plain, pageOf()))
+        // An app is linked by its package and is no host.
+        val app = PwSave.adding("androidapp://com.example.app", login("https://example.com", hosts = listOf("example.com")))!!
+        assertEquals(listOf("https://example.com", "androidapp://com.example.app"), app.urls)
+        assertEquals(listOf("example.com"), app.hosts)
+        assertEquals(null, PwSave.adding("androidapp://com.Example.app", app))
+    }
+
+    @Test
+    fun aWaitingWriteNeverHoldsBackTheOthersForEver() = kotlinx.coroutines.runBlocking {
+        fun w(id: String, n: Int) = obj("""{"vault":"work","id":"$id","n":$n}""")
+        val a1 = w("a", 1); val b = w("b", 1); val a2 = w("a", 2); val c = w("c", 1)
+        var left = listOf(a1, b, a2, c)
+        val went = mutableListOf<Any>()
+        // `a` never gets an answer: this round ends there, the next one starts with the others; a's two keep their order.
+        val send: suspend (kotlinx.serialization.json.JsonObject) -> Unit = { x -> if (x["id"] == a1["id"]) throw dev.taskdesk.mobile.api.ApiException(0, "no answer") else went += x }
+        PwSave.flush(left, { left = it }, send)
+        assertEquals(listOf(b, c, a1, a2), left)
+        PwSave.flush(left, { left = it }, send)
+        assertEquals(listOf<Any>(b, c), went)
+        assertEquals(listOf(a1, a2), left)
+        // A refused one and a broken one are dropped; what went is gone also when the round is cut off later.
+        left = listOf(a1, b, c)
+        PwSave.flush(left, { left = it }) { x -> if (x == a1) throw dev.taskdesk.mobile.api.ApiException(400, "no") else if (x == b) error("broken") }
+        assertEquals(emptyList<Any>(), left)
+        left = listOf(a1, b)
+        assertTrue(runCatching { PwSave.flush(left, { left = it }) { x -> if (x == b) throw kotlinx.coroutines.CancellationException() } }.isFailure)
+        assertEquals(listOf(b), left)
+    }
+
+    @Test
+    fun theBrowserListIsReadBeforeTheFirstDecision() {
+        // A browser only the privileged list names counts as a browser once the list is read.
+        val only = PwMatch.browserCerts(File("src/main/res/raw/privileged_browsers.json").readText()).keys.first { it !in PwMatch.BROWSERS }
+        assertTrue(PwMatch.isBrowser(only))
+        assertEquals("www.example.com", PwMatch.trustedHost(only, "www.Example.com."))
+        assertEquals(null, PwMatch.trustedHost("com.example.app", "www.example.com"))
+        val loads = File("src/main/java/dev/taskdesk/mobile/autofill/TaskdeskAutofill.kt").readText()
+        for (f in listOf("onFillRequest", "onSaveRequest")) {
+            val body = loads.substringAfter("override fun $f")
+            assertTrue(f, body.indexOf("PwMatch.init(this)") in 0 until body.indexOf("trusted("))
+        }
+    }
+
+    @Test
     fun fieldKinds() {
         val text = InputType.TYPE_CLASS_TEXT
         assertEquals(Fields.Kind.PASSWORD, Fields.kindOf(listOf("password"), emptyMap(), text, ""))
@@ -296,6 +385,25 @@ class PasswordsTest {
         assertFalse(Fields.worthOffering(user = true, password = false, otp = false, strongUser = false))
         assertTrue(Fields.worthOffering(user = true, password = false, otp = false, strongUser = true))
         assertTrue(Fields.worthOffering(user = false, password = true, otp = false, strongUser = false))
+        // Code fields by hint: Android's own and the iOS-style "oneTimeCode" many apps set; by words: "6-digit code".
+        assertEquals(Fields.Kind.OTP, Fields.kindOf(listOf("oneTimeCode"), emptyMap(), InputType.TYPE_CLASS_NUMBER, ""))
+        assertEquals(Fields.Kind.OTP, Fields.kindOf(listOf("smsOTPCode"), emptyMap(), text, ""))
+        assertEquals(Fields.Kind.OTP, Fields.kindOf(listOf("2faAppOTPCode"), emptyMap(), text, ""))
+        assertEquals(Fields.Kind.OTP, Fields.kindOf(emptyList(), emptyMap(), InputType.TYPE_CLASS_NUMBER, "6-digit code"))
+        assertEquals(Fields.Kind.NONE, Fields.kindOf(emptyList(), emptyMap(), InputType.TYPE_CLASS_NUMBER, "Last 4 digits"))
+    }
+
+    @Test
+    fun splitCodeBoxes() {
+        // 4 to 8 one-character fields are one code; fewer or more are not.
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), Fields.splitBoxes(List(6) { true }))
+        assertEquals(listOf(1, 2, 3, 4), Fields.splitBoxes(listOf(false, true, true, true, true, false)))
+        assertEquals(emptyList<Int>(), Fields.splitBoxes(List(3) { true }))
+        assertEquals(emptyList<Int>(), Fields.splitBoxes(List(9) { true }))
+        // One digit per box when the boxes fit the code, else the whole code in each field.
+        assertEquals(listOf("1", "2", "3", "4", "5", "6"), Fields.codeValues(6, "123456"))
+        assertEquals(listOf("123456"), Fields.codeValues(1, "123456"))
+        assertEquals(listOf("123456", "123456"), Fields.codeValues(2, "123456"))
     }
 
     /** RFC 4648 base32 (the RFC 6238 test key is the ASCII digits, made here instead of a fixed string). */

@@ -23,6 +23,7 @@ import androidx.credentials.provider.PasswordCredentialEntry
 import androidx.credentials.provider.ProviderClearCredentialStateRequest
 import dev.taskdesk.mobile.tr
 import dev.taskdesk.mobile.vault.Passwords
+import dev.taskdesk.mobile.vault.PwMatch
 import dev.taskdesk.mobile.vault.PwLevel
 import dev.taskdesk.mobile.vault.PwSave
 import dev.taskdesk.mobile.vault.WebAuthn
@@ -36,6 +37,13 @@ import dev.taskdesk.mobile.vault.WebAuthn
  */
 @RequiresApi(34)
 class TaskdeskCredentials : CredentialProviderService() {
+    companion object {
+        /** "Pick a login". None for an app the system did not name (it may ask without saying who it is): FillActivity
+         *  gives a login only to a known app, so the list would close without a word. */
+        fun actions(ctx: android.content.Context, pkg: String?, target: String, web: Boolean): List<Action> =
+            if (pkg.isNullOrEmpty()) emptyList() else listOf(Action("Dreamshift", FillActivity.credential(ctx, pkg, target, null, 99, web), tr("Pick a login")))
+    }
+
     override fun onBeginGetCredentialRequest(request: BeginGetCredentialRequest, cancellationSignal: CancellationSignal, callback: OutcomeReceiver<BeginGetCredentialResponse, GetCredentialException>) {
         Passwords.load(this)
         val options = request.beginGetCredentialOptions.filterIsInstance<BeginGetPasswordOption>()
@@ -44,14 +52,17 @@ class TaskdeskCredentials : CredentialProviderService() {
         val pkg = request.callingAppInfo?.packageName
         if (pkg == packageName) return callback.onResult(BeginGetCredentialResponse())
         val target = FillActivity.appLabel(this, pkg)
+        // A browser asks for a page whose address this request does not prove: each fill asks (Place.web).
+        val web = request.callingAppInfo?.isOriginPopulated() == true || PwMatch.isBrowser(pkg) || FillActivity.opensAnyPage(this, pkg)
         val entries = mutableListOf<CredentialEntry>()
         // Passkeys: the site's own (by its rpId); who asks is checked when one is picked (PasskeyActivity).
         val host = request.callingAppInfo?.let { i -> runCatching { PasskeyActivity.browserOrigin(this, i) }.getOrNull() }?.substringAfter("://")?.substringBefore('/')?.substringBefore(':')
         passkeyOptions.forEach { o ->
             val rp = runCatching { WebAuthn.parseRequest(o.requestJson, host).rpId }.getOrNull() ?: return@forEach
             Passwords.passkeys(rp).take(5).forEachIndexed { n, r ->
-                entries += PublicKeyCredentialEntry.Builder(this, r.item.user?.takeIf { it.isNotEmpty() } ?: r.item.title, PasskeyActivity.get(this, r, n), o)
-                    .setDisplayName("${r.item.title} · ${r.vault.name}")
+                val title = PwMatch.displayTitle(r.item.title, r.item.urls)
+                entries += PublicKeyCredentialEntry.Builder(this, r.item.user?.takeIf { it.isNotEmpty() } ?: "$title · ${r.vault.name}", PasskeyActivity.get(this, r, n), o)
+                    .setDisplayName("$title · ${r.vault.name}")
                     .build()
             }
         }
@@ -59,12 +70,14 @@ class TaskdeskCredentials : CredentialProviderService() {
         val fits = Passwords.matches(pkg, null, 5)
         options.forEach { o ->
             fits.forEachIndexed { n, m ->
-                entries += PasswordCredentialEntry.Builder(this, m.item.user?.takeIf { it.isNotEmpty() } ?: m.item.title, FillActivity.credential(this, pkg, target, m, n), o)
-                    .setDisplayName("${m.item.title} · ${m.vault.name}")
+                // The account first (several logins of one site), the site's name and vault below (PwMatch.displayTitle).
+                val title = PwMatch.displayTitle(m.item.title, m.item.urls)
+                entries += PasswordCredentialEntry.Builder(this, m.item.user?.takeIf { it.isNotEmpty() } ?: "$title · ${m.vault.name}", FillActivity.credential(this, pkg, target, m, n, web), o)
+                    .setDisplayName("$title · ${m.vault.name}")
                     .build()
             }
         }
-        callback.onResult(BeginGetCredentialResponse(entries, listOf(Action("Dreamshift", FillActivity.credential(this, pkg, target, null, 99), tr("Pick a login")))))
+        callback.onResult(BeginGetCredentialResponse(entries, actions(this, pkg, target, web)))
     }
 
     /**

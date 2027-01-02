@@ -1402,6 +1402,12 @@ class MainActivity : ComponentActivity() {
         dev.taskdesk.mobile.secure.Auth.attach(this)
     }
 
+    /** In front with the focus the clipboard is readable: a one-time code a fill copied goes now if it is due. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) dev.taskdesk.mobile.autofill.FillActivity.sweepClip(this)
+    }
+
     override fun onPause() {
         super.onPause()
         dev.taskdesk.mobile.secure.Auth.detach(this)
@@ -1473,6 +1479,11 @@ class MainActivity : ComponentActivity() {
             ListStatus.demoListAt = System.currentTimeMillis() - 3 * 3_600_000L
         }
         if (intent?.getBooleanExtra("demo", false) == true && store.pairing.value == null) store.tryDemo()
+        // Demo only (store screenshots of AutoFill's pick screen without the autofill framework):
+        // `--es demoFill accounts.google.com [--ez demoFillCode true]`, only while the demo is the current pairing.
+        intent?.getStringExtra("demoFill")?.takeIf { it.isNotBlank() && store.pairing.value?.isDemo == true }?.let { d ->
+            startActivity(dev.taskdesk.mobile.autofill.FillActivity.demo(this, d, intent.getBooleanExtra("demoFillCode", false)))
+        }
         // A connector's sign-in page is done (server googlesignin.ts / oauthcallback: taskdesk://logins?connectorLogin=…&ok=1
         // or &error=…): bringing the app back closed the in-app tab; the Connectors page says how it went.
         // A share link (`taskdesk://netshare/<id>`, the older `taskdesk://share/<id>`): the page in the preview.

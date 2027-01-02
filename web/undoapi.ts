@@ -82,6 +82,17 @@ export const UNDO_TABLE: Record<string, Entry> = {
     what: () => t("Changed the Automatic mode"),
     inverse: (api, a) => (a[2] ? () => api.setRouteMode(...([a[0], a[2], a[1]] as never[])) : null),
   },
+  // AutoFill in Chrome (Settings › Passwords and keys, the item view): the undo turns the switch back.
+  setAutoSignIn: {
+    what: () => t("Sign in automatically after filling"),
+    area: "passwords",
+    inverse: (api, a) => () => api.setAutoSignIn(...([!a[0]] as never[])),
+  },
+  setNoAutoSignIn: {
+    what: () => t("Sign in automatically after filling"),
+    area: "passwords",
+    inverse: (api, a) => () => api.setNoAutoSignIn(...([a[0], !a[1]] as never[])),
+  },
   setFavorites: {
     what: () => t("Changed the favorite models"),
     area: "favorites",
@@ -241,6 +252,11 @@ export const UNDO_TABLE: Record<string, Entry> = {
     area: "passwords",
   },
   passwordRestoreItem: { what: () => t("Restored a password"), inverse: (api, a) => () => api.passwordDeleteItem(...([a[0], a[1], true] as never[])), area: "passwords" },
+  passwordFavorite: {
+    what: (a) => (a[2] ? t("Added a favorite") : t("Removed a favorite")),
+    inverse: (api, a) => () => api.passwordFavorite(...([a[0], a[1], !a[2]] as never[])),
+    area: "passwords",
+  },
   passwordMove: { what: () => t("Moved a password"), why: () => t("Move it back in Passwords.") },
   passwordMoveMany: { what: () => t("Moved passwords"), why: () => t("Move them back in Passwords.") },
   passwordImport: { what: () => t("Imported passwords"), why: () => t("Delete them in Passwords.") },

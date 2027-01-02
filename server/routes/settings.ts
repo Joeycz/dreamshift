@@ -12,7 +12,7 @@ import type { Router } from './router.ts';
 import { json, readBody, route } from './router.ts';
 import { KEYMAP, type KeyAction, actionById, changeable, clashes, keysOf, normKeys, reassignKeys, withKeys } from '../../web/keymap.ts';
 import { clip } from '../../shared/text/clip.ts';
-import { AGENT_TODOS, agentTodosOf, NAME_RULE, favoritesOf, getSettings, type Settings, isLanguage, languageOf, memoryModeOf, saveSettings, setOwnName, useMacOf, MAC_TASKS } from '../settings.ts';
+import { AGENT_TODOS, agentTodosOf, NAME_RULE, favoritesOf, getSettings, type Settings, isLanguage, languageOf, memoryModeOf, noAutoSignInOf, saveSettings, setOwnName, useMacOf, MAC_TASKS } from '../settings.ts';
 import { broadcast } from '../store.ts';
 import { fallbackOf } from '../fallback.ts';
 import { LANGUAGES } from '../../shared/i18n/languages.ts';
@@ -102,6 +102,7 @@ const toggle = (key: 'smartOrder' | 'bots' | 'onlyMine' | 'sameTask' | 'quietFyi
 /** Each person's own name and the rebrand reveal: the person, never an agent. */
 const NAME_PERSON_ONLY = 'Only the person changes their name on a shared server: ask them to set it in Settings › Profile.';
 const REVEAL_PERSON_ONLY = 'Only the person completes the rebrand reveal.';
+const SIGN_IN_PERSON_ONLY = 'Only the person changes how their logins sign in.';
 /** "language must be en, de, es or fr": the languages of shared/i18n/languages.json. */
 const LANGUAGE_ERROR = `language must be ${LANGUAGES.slice(0, -1).map((l) => l.code).join(', ')} or ${LANGUAGES[LANGUAGES.length - 1].code}`;
 const PERSONAL: Record<string, PersonalSetting> = {
@@ -153,6 +154,28 @@ const PERSONAL: Record<string, PersonalSetting> = {
       return saved(s);
     },
   },
+  // Settings › Passwords and keys › AutoFill: Chrome on the person's computer signs in after filling, and the logins
+  // that never do ({id, off}: only that id changes, so two devices that switch two logins at once do not undo each
+  // other). Only the person, never an agent.
+  autoSignIn: {
+    fits: isBool,
+    apply: (v, ctx) => {
+      if (byAgent(ctx)) return refused(SIGN_IN_PERSON_ONLY, 403);
+      return typeof v === 'boolean' ? saved(saveSettings({ autoSignIn: v })) : refused('autoSignIn must be true or false');
+    },
+  },
+  noAutoSignIn: {
+    fits: given,
+    apply: (v, ctx) => {
+      if (byAgent(ctx)) return refused(SIGN_IN_PERSON_ONLY, 403);
+      const o = v as { id?: unknown; off?: unknown } | null;
+      if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !/^[a-z0-9]{26}$/.test(o.id) || typeof o.off !== 'boolean') return refused('noAutoSignIn must be {"id": "<item id>", "off": true|false}');
+      const ids = new Set(getSettings().noAutoSignIn);
+      if (o.off) ids.add(o.id);
+      else ids.delete(o.id);
+      return saved(saveSettings({ noAutoSignIn: noAutoSignInOf([...ids]) }));
+    },
+  },
   // What agents may do with the person's to-dos (auto, ask (default), off): only the person, never an agent (an agent
   // could otherwise give itself the right).
   agentTodos: {
@@ -188,7 +211,10 @@ function personalView(person: string | null) {
     memory: s.memory, features: s.features, gitSeen: s.gitSeen, inboxUsed: inboxUsed(person), cuaUsed: cuaUsed(person),
     // Settings › App › Agents may use the clipboard: read here, changed only through POST /api/settings/clipboard
     // (routes/clipboard.ts), which refuses agents.
-    clipboard: s.clipboard };
+    clipboard: s.clipboard,
+    // Settings › Passwords and keys › AutoFill: Chrome on the person's computer signs in after filling (default on),
+    // except the logins whose item view says "Don't sign in automatically" (their ids).
+    autoSignIn: s.autoSignIn, noAutoSignIn: s.noAutoSignIn };
 }
 
 /** Cua Driver is already there for agents (Settings › Your computer › Computer use shows "On by itself: in use"):

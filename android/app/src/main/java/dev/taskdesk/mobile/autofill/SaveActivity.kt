@@ -77,18 +77,20 @@ class SaveActivity : ComponentActivity() {
         private const val USER = "user"
         private const val PASS = "pass"
         private const val VAULT = "vault"
+        private const val WEB = "web"
         private const val AUTOFILL = "autofill"
         private const val CREDENTIAL = "credential"
 
-        /** The autofill save: what the screen held when the person tapped Save. */
-        fun autofill(ctx: Context, pkg: String?, domain: String?, user: String, password: String): PendingIntent =
-            PendingIntent.getActivity(ctx, 3000, Intent(ctx, SaveActivity::class.java).putExtra(MODE, AUTOFILL).putExtra(PKG, pkg).putExtra(DOMAIN, domain).putExtra(USER, user).putExtra(PASS, password),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_ONE_SHOT)
+        /** The autofill save: what the screen held when the person tapped Save. Its own PendingIntent (FillActivity.unique):
+         *  a later save must not change what an earlier one holds. `web`: Place.web, the page's address is not trusted. */
+        fun autofill(ctx: Context, pkg: String?, domain: String?, user: String, password: String, web: Boolean): PendingIntent =
+            PendingIntent.getActivity(ctx, 3000, FillActivity.unique(Intent(ctx, SaveActivity::class.java)).putExtra(MODE, AUTOFILL).putExtra(WEB, web).putExtra(PKG, pkg).putExtra(DOMAIN, domain).putExtra(USER, user).putExtra(PASS, password),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
 
         // The system adds the create request to the intent: it must be mutable.
         fun credential(ctx: Context, vault: String, code: Int): PendingIntent =
-            PendingIntent.getActivity(ctx, 4000 + code, Intent(ctx, SaveActivity::class.java).putExtra(MODE, CREDENTIAL).putExtra(VAULT, vault),
-                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            PendingIntent.getActivity(ctx, 4000 + code, FillActivity.unique(Intent(ctx, SaveActivity::class.java)).putExtra(MODE, CREDENTIAL).putExtra(VAULT, vault),
+                PendingIntent.FLAG_MUTABLE)
     }
 
     private val mode get() = intent.getStringExtra(MODE) ?: AUTOFILL
@@ -96,6 +98,11 @@ class SaveActivity : ComponentActivity() {
     private var domain: String? = null
     private var user = ""
     private var password = ""
+    /** A browser (also one on no list) or an app that showed a web page: the app's address would stand for every page
+     *  in it, so the person types the site. */
+    private val browser by lazy { intent.getBooleanExtra(WEB, false) || PwMatch.isBrowser(pkg) || FillActivity.opensAnyPage(this, pkg) }
+    /** Whose logins this save may belong to: never an app's own for a web page shown in it. */
+    private val fits get() = pkg?.takeIf { !browser || PwMatch.trustedDomain(it, domain) != null }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -152,7 +159,7 @@ class SaveActivity : ComponentActivity() {
         if (v.keep != null) {
             val key = Passwords.unlock(listOf(v.slug), what, tr("to {vault}", "vault" to v.name), holdMs = 0).getValue(v.slug)
             val items = Passwords.items.value[v.slug]?.items.orEmpty()
-            existing = PwSave.existing(items, pkg, domain, username) { it.fields["username"]?.let { s -> runCatching { PwKeys.openField(key, v.publicKey, it.id, "username", s) }.getOrNull() } }
+            existing = PwSave.existing(items, fits, domain, username) { it.fields["username"]?.let { s -> runCatching { PwKeys.openField(key, v.publicKey, it.id, "username", s) }.getOrNull() } }
             val same = existing?.fields?.get("password")?.let { s -> runCatching { PwKeys.openField(key, v.publicKey, existing!!.id, "password", s) }.getOrNull() }
             if (same == password) return done(tr("Already saved in {vault}", "vault" to v.name))
         } else Auth.confirm(what, tr("to {vault}", "vault" to v.name))
@@ -174,8 +181,8 @@ class SaveActivity : ComponentActivity() {
         val vaults = list?.vaults.orEmpty()
         val target = PwMatch.trustedDomain(pkg, domain) ?: FillActivity.appLabel(this, pkg)
         var chosen by remember { mutableStateOf(intent.getStringExtra(VAULT)) }
-        var title by remember { mutableStateOf(PwMatch.trustedDomain(pkg, domain) ?: if (pkg != null && pkg !in PwMatch.BROWSERS) FillActivity.appLabel(this, pkg) else "") }
-        var url by remember { mutableStateOf(PwSave.urlFor(pkg, domain).orEmpty()) }
+        var title by remember { mutableStateOf(PwMatch.trustedDomain(pkg, domain) ?: if (pkg != null && !browser) FillActivity.appLabel(this, pkg) else "") }
+        var url by remember { mutableStateOf(PwSave.urlFor(pkg, domain, browser).orEmpty()) }
         var username by remember { mutableStateOf(user) }
         var show by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
@@ -187,7 +194,7 @@ class SaveActivity : ComponentActivity() {
             Passwords.api(this@SaveActivity)?.let { a -> withTimeoutOrNull(4_000) { runCatching { Passwords.refresh(this@SaveActivity, a) } } }
             refreshing = false
         }
-        if (chosen == null || vaults.none { it.slug == chosen }) chosen = PwSave.suggestedVault(vaults, items, pkg, domain)?.slug
+        if (chosen == null || vaults.none { it.slug == chosen }) chosen = PwSave.suggestedVault(vaults, items, fits, domain)?.slug
         val vault = vaults.firstOrNull { it.slug == chosen }
         val appUrl = url.startsWith("androidapp://")
         Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {

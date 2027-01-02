@@ -8,7 +8,8 @@
 // A client sees only the tabs it opened (and their popups). The person's other tabs stay invisible to it until the
 // server shares one with it (shareTab, asked for by the agent through Dreamshift's API); unshareTab takes it back.
 import { CONFIG } from './config.js'
-import { bridgeProof, closeReason, isRelay, linkState, shouldRetry, validServer } from './shared.js'
+import { bridgeProof, clearToken, closeReason, isRelay, linkState, readToken, saveToken, shouldRetry, validServer } from './shared.js'
+import { createAutofill } from './autofill/worker.js'
 
 const CLAIM_IDLE_MS = 5 * 60_000
 const PING_MS = 20_000
@@ -23,6 +24,59 @@ const claims = new Map() // tabId -> {cid, label, since, lastAt, targetId, title
 const attached = new Set() // tabIds the debugger is attached to
 const childTab = new Map() // child (oopif) sessionId -> tabId
 const known = new Map() // tabId -> targetId, for destroyed events
+// When an agent last had a tab (a claim, the debugger, its own or a shared tab): AutoFill stays off there for a minute
+// after it let go, so an agent that clicks the prompt and detaches at once still gets nothing (autofill/worker.js).
+const agentSeen = new Map() // tabId -> ms
+const AGENT_QUIET_MS = 60_000
+// When the document now in such a tab began (its content script says so), and the tabs opened from one: a script an agent
+// left in a page can open the site's sign-in in a new tab and read that one too, as long as its own page is there.
+const docBorn = new Map() // tabId (only those in agentSeen or openedFrom) -> ms
+const openedFrom = new Map() // tabId -> the tab it was opened from
+function touchAgent(tabId) {
+  if (tabId == null) return
+  agentSeen.set(tabId, Date.now())
+  // Chrome may stop this worker at any time: what an agent touched is still known afterwards.
+  saveSeen()
+}
+function saveSeen() { void (async () => chrome.storage.session.set({ agentSeen: [...agentSeen], docBorn: [...docBorn], openedFrom: [...openedFrom] }))().catch(() => {}) }
+const seenLoaded = (async () => chrome.storage.session.get(['agentSeen', 'docBorn', 'openedFrom']))().then((r) => {
+  for (const [m, saved] of [[docBorn, r?.docBorn], [openedFrom, r?.openedFrom]]) for (const [k, v] of Array.isArray(saved) ? saved : []) if (!m.has(k)) m.set(k, v)
+  for (const [tabId, at] of Array.isArray(r?.agentSeen) ? r.agentSeen : []) if (!(agentSeen.get(tabId) >= at)) agentSeen.set(tabId, at)
+}).catch(() => {})
+/** An agent drives this tab now, did within the last minute, or was in the document that began at `born` (a script it
+ *  left there would read a filled field, until the page is loaded again): AutoFill gives it nothing (no prompt, no fill). */
+function agentTab(tabId, born = 0) {
+  if (attached.has(tabId) || attaching.has(tabId)) return true
+  const c = claims.get(tabId)
+  if (c && clients.has(c.cid)) return true
+  for (const s of clients.values()) if (mayUse(s, tabId) || s.tabSession.has(tabId)) return true
+  return agentWas(tabId, born)
+}
+/** An agent was in this tab's document, or in the page that opened this tab and is still there. */
+function agentWas(tabId, born) {
+  const at = agentSeen.get(tabId)
+  if (at !== undefined && (Date.now() - at < AGENT_QUIET_MS || born <= at)) return true
+  const from = openedFrom.get(tabId)
+  return from !== undefined && from !== tabId && agentWas(from, docBorn.get(from) ?? 0)
+}
+/** A content script of this tab spoke: its document began at `born`. */
+function sawDocument(tabId, born) {
+  if (!(agentSeen.has(tabId) || openedFrom.has(tabId)) || !(born > (docBorn.get(tabId) ?? 0))) return
+  docBorn.set(tabId, born)
+  saveSeen()
+}
+function tabOpened(tabId, from) {
+  if (from == null || from === tabId || !agentWas(from, docBorn.get(from) ?? 0)) return
+  openedFrom.set(tabId, from)
+  saveSeen()
+}
+/** A closed tab: its page is gone, and with it what it could reach. */
+function tabGone(tabId) {
+  let had = false
+  for (const m of [agentSeen, docBorn, openedFrom]) had = m.delete(tabId) || had
+  for (const [child, from] of openedFrom) if (from === tabId) had = openedFrom.delete(child) || had
+  if (had) saveSeen()
+}
 const log = (...a) => console.log('[taskdesk-bridge]', ...a)
 
 // wsReady: the connection is open and, through the desktop app's relay, its challenge answered (nothing else goes out before).
@@ -41,21 +95,43 @@ function state(cid, label) {
   return s
 }
 
-// Where to connect: what the confirm page saved (chrome.storage.local {server, token}), else a config.js written by
+// Where to connect: what the confirm page saved (chrome.storage.local {server}, the token in the extension's own
+// IndexedDB, shared.js readToken: content scripts can read chrome.storage.local, not that), else a config.js written by
 // a developer install (the store build ships an empty one). Disconnect saves {off: true}: then config.js is ignored too.
 let cfg = { server: '', token: '' }
 let cfgLoaded = false
+// The token moving out of chrome.storage.local (versions before 0.6.5 kept it there): its removal is no new config.
+let migrating = false
 async function loadCfg() {
   const s = await chrome.storage.local.get(['server', 'token', 'off', 'stopped'])
-  if (s.off) cfg = { server: '', token: '' }
-  else if (s.server && s.token) cfg = { server: s.server, token: s.token }
-  else if (CONFIG.server && CONFIG.token) cfg = { server: CONFIG.server, token: CONFIG.token }
-  else cfg = { server: '', token: '' }
+  if (typeof s.token === 'string' && s.token) {
+    // Once: the token goes where only this worker reads it, then out of chrome.storage.local.
+    migrating = true
+    try {
+      if (!s.off) await saveToken(s.token)
+      await chrome.storage.local.remove(['token'])
+    } catch (e) {
+      log('token not moved', e?.message || e)
+    } finally {
+      setTimeout(() => { migrating = false }, 0)
+    }
+  }
+  if (s.off) {
+    cfg = { server: '', token: '' }
+    await clearToken().catch(() => {})
+  } else {
+    const token = (await readToken().catch(() => '')) || (typeof s.token === 'string' ? s.token : '')
+    if (s.server && token) cfg = { server: s.server, token }
+    else if (CONFIG.server && CONFIG.token) cfg = { server: CONFIG.server, token: CONFIG.token }
+    else cfg = { server: '', token: '' }
+  }
   if (!cfgLoaded && !lastError && typeof s.stopped === 'string' && !shouldRetry(s.stopped)) lastError = s.stopped
   cfgLoaded = true
 }
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'local' || !('server' in changes || 'token' in changes || 'off' in changes)) return
+  if (area !== 'local' || !('server' in changes || 'token' in changes || 'off' in changes || 'cfgAt' in changes)) return
+  if (migrating && Object.keys(changes).every((k) => k === 'token') && changes.token.newValue === undefined) return
+  autofill.reset()
   void chrome.storage.local.remove('stopped').catch(() => {}).then(loadCfg).then(() => {
     closeBridge(4003, 'config changed')
     lastError = ''
@@ -76,6 +152,7 @@ function configured() {
 
 // --- connection ---------------------------------------------------------------
 function resetBridge() {
+  autofill.bridgeGone()
   wsReady = false
   tabCount = 0
   for (const cid of [...clients.keys()]) dropClient(cid)
@@ -186,8 +263,25 @@ connect()
 // --- the popup and the confirm page ask for the status (only the extension's own pages can send this) -------------
 // 'reconnect' (the confirm page right after pairing): load the saved config and connect now, also when the saved
 // values did not change (storage.onChanged does not fire then).
+// AutoFill (autofill/worker.js): the content scripts of the person's pages ask here; only they (a tab and a frame), and
+// what Chrome says about the sender counts, never the page's own word about where it is.
+const autofill = createAutofill({ getCfg: () => cfg, agentTab })
+chrome.tabs.onRemoved.addListener((tabId) => { autofill.forgetTab(tabId); tabGone(tabId) })
+
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return
+  if (m?.type === 'af') {
+    if (!sender.tab || typeof sender.frameId !== 'number') return
+    void (async () => {
+      if (!cfgLoaded) await loadCfg()
+      await seenLoaded
+      sawDocument(sender.tab.id, Number(m.born) || 0)
+      return autofill.onMessage(m, sender)
+    })().then((r) => reply(r), (e) => { log('autofill', e?.message || e); reply(null) })
+    return true
+  }
+  // The rest is for the extension's own pages (the popup, the confirm page), never a content script.
+  if (sender.tab && !String(sender.url || '').startsWith(chrome.runtime.getURL(''))) return
   if (m?.type === 'reconnect') {
     void chrome.storage.local.remove('stopped').catch(() => {}).then(loadCfg).then(() => {
       if (ws && !wsReady) closeBridge(4003, 'reconnect')
@@ -258,6 +352,7 @@ function scheduleTabCount() {
 }
 
 function acquireClaim(tabId, cid, label, meta) {
+  touchAgent(tabId)
   const now = Date.now()
   const s = state(cid, label)
   const existing = claims.get(tabId)
@@ -301,6 +396,7 @@ function acquireClaim(tabId, cid, label, meta) {
 function releaseClaim(tabId, cid) {
   const existing = claims.get(tabId)
   if (!existing) return
+  touchAgent(tabId)
   if (cid != null && existing.cid !== cid) return
   claims.delete(tabId)
   publishClaims()
@@ -323,6 +419,7 @@ function tabInUse(tabId) {
 }
 const attaching = new Map() // tabId -> the attach in flight
 async function ensureAttached(tabId) {
+  touchAgent(tabId)
   if (attached.has(tabId)) return
   // Clients send several commands at once to a new session (Network.enable, Page.enable, ...): they all wait for one
   // attach. A second chrome.debugger.attach fails with "Another debugger is already attached".
@@ -344,11 +441,13 @@ async function ensureAttached(tabId) {
 }
 async function maybeDetach(tabId) {
   if (tabInUse(tabId)) return
+  if (attached.has(tabId)) touchAgent(tabId)
   clearChildTabs(tabId)
   if (attached.delete(tabId)) chrome.debugger.detach({ tabId }).catch(() => {})
 }
 function dropClient(cid) {
   const s = clients.get(cid); if (!s) return
+  for (const t of [...s.own, ...s.shared, ...s.via.keys(), ...s.tabSession.keys()]) touchAgent(t)
   clients.delete(cid)
   let changed = false
   for (const [tabId, c] of [...claims]) {
@@ -389,6 +488,7 @@ async function shareTab(cid, tabId) {
   const t = await targetForTab(tabId, 2)
   if (!t) throw new Error(`No tab ${tabId} that Chrome lets an agent control (it is closed, or a chrome:// or extension page).`)
   const woke = await wakeTab(tabId)
+  touchAgent(tabId)
   s.shared.add(tabId)
   // Announced now, but no claim and no debugger yet: those come with the client's first command to the tab.
   if (s.autoAttach) await virtualAttach(cid, t)
@@ -415,6 +515,7 @@ function unshareTab(cid, tabId) {
   // The tab and the popups that came from it; a tab the agent opened itself stays its own.
   const gone = [tabId, ...[...s.via].filter(([, root]) => root === tabId).map(([popup]) => popup)]
   for (const t of gone) {
+    touchAgent(t)
     s.via.delete(t)
     if (s.own.has(t)) continue
     const sid = s.tabSession.get(t)
@@ -519,6 +620,7 @@ async function onMessage(m) {
       }
       case 'Target.createTarget': {
         const tab = await chrome.tabs.create({ url: params.url || 'about:blank', active: false })
+        touchAgent(tab.id)
         s.own.add(tab.id)
         acquireClaim(tab.id, cid, s.label, { url: params.url || 'about:blank' })
         const t = await targetForTab(tab.id)
@@ -568,6 +670,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 
 // --- events: tabs -> clients --------------------------------------------------
 chrome.tabs.onCreated.addListener(async (tab) => {
+  void seenLoaded.then(() => tabOpened(tab.id, tab.openerTabId))
   scheduleTabCount()
   const t = await targetForTab(tab.id); if (!t) return
   known.set(t.tabId, t.id)
@@ -577,6 +680,7 @@ chrome.tabs.onCreated.addListener(async (tab) => {
     // Only the agent's own tabs: the ones it opened, popups of a tab it drives, and tabs shared with it. A tab the
     // person opens stays theirs: no agent sees it unless it is shared.
     if (opener === cid && mayUse(s, tab.openerTabId)) {
+      touchAgent(tab.id)
       if (s.own.has(tab.openerTabId)) s.own.add(tab.id)
       else s.via.set(tab.id, s.via.get(tab.openerTabId) ?? tab.openerTabId)
     }

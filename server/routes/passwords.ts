@@ -13,6 +13,8 @@
 //   POST /api/passwords/delete-vault        { slug }
 //   POST /api/passwords/item                { slug, id?, kind, title, urls, folder, username, password, otp, notes, card }
 //   POST /api/passwords/delete-item         { slug, id, archive? }   POST /api/passwords/restore-item { slug, id }
+//   POST /api/passwords/favorite            { slug, id, favorite }: pin an item (All Items and AutoFill list it first; the
+//                                           person only, like the phones' /api/vault/passwords/favorite)
 //   POST /api/passwords/move                { slug, id, to }
 //   POST /api/passwords/move-many           { slug, ids, to } or { slug, ids, newVault: { name, level } } (person only)
 //   POST /api/passwords/reveal              { slug, id }: the secrets of a free vault's item
@@ -25,6 +27,13 @@
 //   POST /api/passwords/copy                { from, to, sync }: copy a connected vault in (and keep it in sync)
 //   POST /api/passwords/stop-sync           { slug }
 //   POST /api/passwords/generate            { length?, symbols? }: a strong password
+//   POST /api/passwords/autofill            { url, kid?, q?, item? } | { users: slug }: AutoFill in Chrome (server/pwautofill.ts): the page's
+//                                           logins for the desktop app on the person's computer, sealed, with the bridge
+//                                           token's tag (the person only; only the origin of `url` is used)
+//   POST /api/passwords/chrome-proof        { nonce, proof, port, cnonce? }: the desktop app checks that its AutoFill caller is
+//                                           the Chrome the person connected (HMAC with that Chrome's bridge token; the person
+//                                           only); answers the token's tag and, for the extension's `cnonce`, the counter-proof
+//   POST /api/passwords/used                { slug, id }: the person filled it (AutoFill ranks it first next time)
 // Who: the person for everything; their own agents may only add items, import and generate (nothing an agent can
 // call reads a secret or loses one: an agent's change goes through login_change, which keeps the history). Revealing a
 // password is the person's own click in the app only (never an agent, never a request from this server itself).
@@ -44,9 +53,13 @@ import { macHasCap } from '../macchannel.ts';
 import { computerTrusted } from '../loginsonmac.ts';
 import { FORMATS, type ImportFormat, parseImport } from '../pwimport.ts';
 import { OWN_FILES, WIN_FILE, readWindowsFile, recycleWindowsFile } from '../winfile.ts';
-import { checkMoveItems, copyConnected, createVault, deleteItem, deleteVault, generatePassword, importItems, itemsOf, moveItem, moveItems, overviewOf, putItem, renameVault, restoreItem, revealItem, itemCode, setLevel, splitSuggestionsOf, stopSync, storedVaults, syncDue, macShareNeeds } from '../pwstore.ts';
+import { checkMoveItems, copyConnected, createVault, deleteItem, deleteVault, generatePassword, importItems, itemsOf, moveItem, moveItems, overviewOf, putItem, renameVault, restoreItem, revealItem, itemCode, setItemFavorite, setLevel, splitSuggestionsOf, stopSync, storedVaults, syncDue, macShareNeeds } from '../pwstore.ts';
 import { computerLabel } from '../../web/device.ts';
 import { CONNECT_GUIDES, GUIDE_RULES } from '../pwguides.ts';
+import { autofillRows, autofillUsers, bridgeTag, chromeProofAnswer, originOnly } from '../pwautofill.ts';
+import { chromeBridgeStatus, getBridgeToken } from '../chromebridge.ts';
+import { extFeatureOn, notInStoreText } from '../chromestore.ts';
+import { recordItemUse } from '../pwstore.ts';
 
 // What an agent may do here (the setup agent makes the person's first vault, only while there is none, and imports into it, after the person said
 // yes on its card). It only adds: a vault, items, an import. Deleting, renaming, a lower level, revealing and copying
@@ -218,6 +231,12 @@ export function register(router: Router) {
           })(),
           // Whether any computer is paired at all (the hint says how to connect one).
           anyComputer: isServer() && pairedComputers(p || null).length > 0,
+          // AutoFill in Chrome needs the extension with content scripts (chromestore.ts EXT_NEEDS.autofill): the
+          // footnote names the version when the connected (or store) extension has none yet.
+          chromeAutofill: (() => {
+            const v = chromeBridgeStatus(p || null).extensionVersion ?? '';
+            return extFeatureOn('autofill', v) ? { on: true } : { on: false, text: notInStoreText('autofill') };
+          })(),
           connected: vaultsOf(p)
             .filter((v) => v.manager !== 'taskdesk')
             .map((v) => ({ slug: v.slug, name: v.name, manager: v.manager ?? 'onepassword', tier: v.tier, items: v.index?.length ?? null })),
@@ -290,7 +309,10 @@ export function register(router: Router) {
           if (byAgent(ctx) && body.id !== undefined) return json(res, 403, { error: 'Agents change an item with login_change, not here.' });
           // A passkey is made by a site on the person's phone (the phone app's passkey provider) and sealed there.
           if (body.passkey !== undefined || (body.kind === 'passkey' && body.id === undefined)) return json(res, 400, { error: 'Passkeys are made on your phone, when a site asks for one (Dreamshift as the phone\'s passkey provider).' });
-          const it = putItem(p, body.slug, body);
+          // An agent's new login is marked as the agent's (agentSet: never first in AutoFill, never sent by itself), and
+          // whether a login is a favorite or where it fills (urlRules) stay the person's. Only agentChange sets `agent`.
+          const input = byAgent(ctx) ? { ...body, favorite: undefined, urlRules: undefined, agent: true } : { ...body, agent: undefined };
+          const it = putItem(p, body.slug, input);
           changed(p);
           return json(res, 200, { item: { id: it.id, title: it.title } });
         }
@@ -301,6 +323,12 @@ export function register(router: Router) {
         }
         case 'restore-item': {
           const ok = restoreItem(p, body.slug, body.id);
+          if (ok) changed(p);
+          return json(res, 200, { ok });
+        }
+        case 'favorite': {
+          // The phones list favorites first in AutoFill: they reload on the site-logins change.
+          const ok = setItemFavorite(p, body.slug, body.id, body.favorite === true);
           if (ok) changed(p);
           return json(res, 200, { ok });
         }
@@ -373,6 +401,27 @@ export function register(router: Router) {
           stopSync(p, body.slug);
           changed(p);
           return json(res, 200, { ok: true });
+        case 'autofill': {
+          // The desktop app asks for the page the person is on (never an agent: AGENT_OK has no autofill).
+          // `users`: right after the person's yes opened that vault on the computer, the sealed usernames of all its logins
+          // (the app keeps them in its own device-only cache, so the picker names each account before the next unlock).
+          if (typeof body.users === 'string') return json(res, 200, autofillUsers(p, body.users));
+          const item = body.item && typeof body.item === 'object' ? (body.item as { vault?: unknown; id?: unknown }) : null;
+          // The page's origin only: an older app may still send the whole address; its path and query are dropped here.
+          const r = autofillRows(p, originOnly(String(body.url ?? '')), {
+            kid: typeof body.kid === 'string' ? body.kid : null,
+            q: typeof body.q === 'string' ? body.q.slice(0, 100) : '',
+            item: item && typeof item.vault === 'string' && typeof item.id === 'string' ? { vault: item.vault, id: item.id } : null,
+          });
+          return json(res, 200, { ...r, bridge: bridgeTag(getBridgeToken(p || null)) });
+        }
+        case 'chrome-proof':
+          return json(res, 200, chromeProofAnswer(getBridgeToken(p || null), body));
+        case 'used': {
+          const ok = recordItemUse(p, body.slug, body.id);
+          if (ok) changed(p);
+          return json(res, 200, { ok });
+        }
         case 'generate':
           return json(res, 200, { password: generatePassword(typeof body.length === 'number' ? body.length : 24, body.symbols !== false) });
       }

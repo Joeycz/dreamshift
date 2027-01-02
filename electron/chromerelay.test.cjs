@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const net = require('node:net');
 const r = require('./chromerelay.cjs');
+const { until } = require('../server/testuntil.ts');
 
 const EXT = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
 const SECRET = 'a'.repeat(64);
@@ -115,6 +116,33 @@ test('the relay forwards the v2 pair call and bridge WebSocket to the server\'s 
   }
 });
 
+test('the relay counts the Chrome bridges it carries and says when one ends (AutoFill ends its sessions then, L7)', async () => {
+  const p = await fakeProxy();
+  let closed = 0;
+  const relay = r.createRelay({ upstream: () => ({ port: p.port, secret: SECRET }), onBridgeClosed: () => closed++ });
+  const port = await relay.listen(0);
+  try {
+    assert.equal(relay.bridges(), 0);
+    const c = net.connect(port, '127.0.0.1');
+    await new Promise((res) => c.on('connect', res));
+    c.write(`GET /chromebridge/v2 HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: ${EXT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: x\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+    await new Promise((res) => c.once('data', res));
+    assert.equal(relay.bridges(), 1, 'a bridge is up');
+    assert.equal(closed, 0);
+    // A refused upgrade (a page's Origin) is no bridge.
+    const page = await raw(port, `GET /chromebridge/v2 HTTP/1.1\r\nHost: x\r\nOrigin: https://evil.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`);
+    assert.match(page, /^HTTP\/1\.1 404/);
+    assert.equal(closed, 0);
+    c.destroy();
+    await until('the close', () => closed > 0);
+    assert.equal(closed, 1, 'the bridge ended');
+    assert.equal(relay.bridges(), 0);
+  } finally {
+    await relay.close();
+    p.s.close();
+  }
+});
+
 test('both official store items (stable and beta) pass the relay; their pair errors are readable', () => {
   // server/chromestore.ts CHROME_STORE_ID, CHROME_BETA_ID: the relay is not tied to one of them (issue #4672).
   for (const id of ['ljjadddbmdjmcoiiekinpfhlcpadgmeh', 'dfeojnioajkkdadpppibnlepejjamhia']) {
@@ -126,4 +154,81 @@ test('both official store items (stable and beta) pass the relay; their pair err
   const page = r.ownReply('https://evil.example', 503, 'x');
   assert.equal(page.headers['access-control-allow-origin'], undefined, 'never CORS for a web page');
   assert.deepEqual(JSON.parse(page.body), { error: 'x' });
+});
+
+test('AutoFill calls are answered by the app itself, only from an extension, only its four paths, never forwarded', async () => {
+  for (const op of ['hello', 'session', 'list', 'fill']) assert.equal(r.kindOf({ method: 'POST', url: `/autofill/v1/${op}`, headers: { origin: EXT } }), 'autofill', op);
+  assert.equal(r.kindOf({ method: 'POST', url: '/autofill/v1/fill', headers: { origin: 'https://evil.example' } }), null, 'a web page');
+  assert.equal(r.kindOf({ method: 'POST', url: '/autofill/v1/fill', headers: {} }), null, 'no Origin');
+  assert.equal(r.kindOf({ method: 'GET', url: '/autofill/v1/list', headers: { origin: EXT } }), null, 'GET');
+  for (const url of ['/autofill/v1/other', '/autofill/v1/list?x=1', '/autofill/v2/list', '/autofill/v1/list/']) assert.equal(r.kindOf({ method: 'POST', url, headers: { origin: EXT } }), null, url);
+
+  const p = await fakeProxy();
+  const calls = [];
+  const relay = r.createRelay({
+    upstream: () => ({ port: p.port, secret: SECRET }),
+    local: async (op, body, origin) => {
+      calls.push({ op, body, origin });
+      if (op === 'fill') throw new Error('boom');
+      return { status: 200, body: { op, got: body } };
+    },
+  });
+  const port = await relay.listen(0);
+  try {
+    const ok = await fetch(`http://127.0.0.1:${port}/autofill/v1/list`, { method: 'POST', headers: { origin: EXT, 'content-type': 'text/plain' }, body: '{"url":"https://example.com/"}' });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('access-control-allow-origin'), EXT);
+    assert.deepEqual(await ok.json(), { op: 'list', got: { url: 'https://example.com/' } });
+    assert.deepEqual(calls[0], { op: 'list', body: { url: 'https://example.com/' }, origin: EXT });
+
+    assert.equal((await fetch(`http://127.0.0.1:${port}/autofill/v1/list`, { method: 'POST', headers: { origin: EXT }, body: 'not json' })).status, 400);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/autofill/v1/list`, { method: 'POST', headers: { origin: EXT }, body: '[1]' })).status, 400);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/autofill/v1/list`, { method: 'POST', headers: { origin: EXT }, body: 'x'.repeat(20_000) }).catch(() => ({ status: 413 }))).status, 413, 'too large');
+    const err = await fetch(`http://127.0.0.1:${port}/autofill/v1/fill`, { method: 'POST', headers: { origin: EXT }, body: '{}' });
+    assert.equal(err.status, 500);
+    assert.doesNotMatch((await err.json()).error, /boom/, 'no inner message out');
+    assert.equal((await fetch(`http://127.0.0.1:${port}/autofill/v1/list`, { method: 'POST', headers: { origin: 'https://evil.example' }, body: '{}' })).status, 404, 'a web page');
+    assert.equal(p.seen.length, 0, 'nothing of AutoFill reached the server proxy');
+  } finally {
+    await relay.close();
+    p.s.close();
+  }
+
+  const none = r.createRelay({ upstream: () => null });
+  const port2 = await none.listen(0);
+  try {
+    assert.equal((await fetch(`http://127.0.0.1:${port2}/autofill/v1/list`, { method: 'POST', headers: { origin: EXT }, body: '{}' })).status, 404, 'without a handler: nothing');
+  } finally {
+    await none.close();
+  }
+});
+
+test('the relay tells the unlocker when the extension gave up on a fill, and not after a normal answer', async () => {
+  const signals = [];
+  let asked;
+  const started = new Promise((r) => (asked = r));
+  const relay = r.createRelay({
+    upstream: () => null,
+    local: async (op, _body, _origin, gone) => {
+      signals.push(gone);
+      if (op === 'list') return { status: 200, body: {} };
+      asked();
+      await new Promise((done) => gone.addEventListener('abort', done));
+      return { status: 403, body: {} };
+    },
+  });
+  const port = await relay.listen(0);
+  try {
+    const post = (op, signal) => fetch(`http://127.0.0.1:${port}/autofill/v1/${op}`, { method: 'POST', headers: { origin: EXT }, body: '{}', signal });
+    await (await post('list')).json();
+    const c = new AbortController();
+    const waiting = post('fill', c.signal).catch((e) => e.name);
+    await started;
+    c.abort();
+    assert.equal(await waiting, 'AbortError');
+    await until('the abort', () => signals[1].aborted);
+    assert.equal(signals[0].aborted, false, 'an answered call is not given up');
+  } finally {
+    await relay.close();
+  }
 });

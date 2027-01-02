@@ -5,6 +5,9 @@ What changed for the person who uses Dreamshift (formerly Taskdesk; entries befo
 ## Unreleased
 
 - To-dos: click a date heading in the Simple list, such as Later, to fold its to-dos away; it stays folded on this device.
+- AutoFill in Chrome: on a sign-in page the Dreamshift extension offers your logins with their account and website logo, fills username, password and code after one confirmation on your computer, and goes through the sign-in by itself. It needs the next version of the extension and the desktop app.
+- AutoFill on the iPhone and Android: one confirmation covers a whole sign-in (username, password and code), and each suggestion shows its account.
+- Settings › Passwords and keys has vaults and categories, favorites, and a rule per website: fill on the whole site, only on that exact address, or never.
 - Your Chrome: the Dreamshift extension connects through the desktop app again. The app hid which extension was asking, so the server refused every connection and every Connect.
 - Server browser on a server without a graphics card: an animated page left open no longer takes many CPU cores; maps and other WebGL pages still work.
 - Scrollbars stay out of sight until the pointer is over the list or page they scroll, on the web and in the desktop app.

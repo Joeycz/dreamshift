@@ -1,4 +1,4 @@
-import { ARM_MS, bridgeErrorText, confirmState, fetchFailText, hostOf, originOf, pairUrl, permissionsPage, shouldRetry, waitConnected } from './shared.js'
+import { ARM_MS, bridgeErrorText, confirmState, fetchFailText, hostOf, originOf, pairUrl, permissionsPage, saveToken, shouldRetry, waitConnected } from './shared.js'
 
 const $ = (id) => document.getElementById(id)
 
@@ -96,7 +96,9 @@ async function main() {
     }
     const j = await r.json().catch(() => ({}))
     if (!r.ok || typeof j.token !== 'string' || j.token.length < 32) return failed(`Could not connect: ${j.error || `Dreamshift answered ${r.status}.`}`)
-    await chrome.storage.local.set({ server, token: j.token, off: false })
+    // The token where only the service worker reads it (shared.js); cfgAt tells the worker to load it and connect.
+    await saveToken(j.token)
+    await chrome.storage.local.set({ server, off: false, cfgAt: Date.now() })
     armed = null
     await verify()
   }

@@ -86,3 +86,8 @@ test('a tab before a quoted field stays a TSV separator', () => {
   assert.deepEqual(parseCsv('A, B\tC\n\t"hello"\n\t"world"\n'), [['A, B', 'C'], ['', 'hello'], ['', 'world']]);
   assert.equal(sep('Name\tMiddle\tNote\nDoe, John, Jr.\t\t"hello"\nSmith, Jane, Sr.\t\t"world"\n'), '\t');
 });
+
+test('quoted-only TSV rows keep tab separators in preview detection', () => {
+  assert.equal(sep('"Name"\t"City"\t"Notes"\n"Alice"\t"Paris"\t"Tea, coffee"\n"Bob"\t"London"\t"Milk, sugar"\n'), '\t');
+  assert.equal(sep('"Name"\t"Location"\nAda\tLondon, UK\nBob\tParis, FR\n'), '\t');
+});

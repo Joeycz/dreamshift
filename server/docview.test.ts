@@ -136,6 +136,15 @@ test('Excel preview shows AM and PM for 12-hour clocks', () => {
   assert.equal(formatNumber(0.75, 'h:mm'), '18:00');
 });
 
+test('Excel preview shows A/P and lowercase meridiem markers for 12-hour clocks', () => {
+  assert.equal(formatNumber(0, 'h:mm A/P'), '12:00 A');
+  assert.equal(formatNumber(0.75, 'h:mm A/P'), '6:00 P');
+  assert.equal(formatNumber(0.75, 'h:mm a/p'), '6:00 p');
+  assert.equal(formatNumber(0.75, 'h:mm am/pm'), '6:00 pm');
+  assert.equal(formatNumber(46027.75, 'd-mmm h:mm A/P'), '5-Jan 6:00 P');
+  assert.equal(formatNumber(0.75, 'h:mm "A/P"'), '18:00');
+});
+
 test('Excel preview: a clock without hours starts at the minutes (built-in mm:ss and mm:ss.0)', () => {
   const sec = (n: number) => n / 86400;
   assert.equal(formatNumber(sec(65), 'mm:ss'), '01:05');

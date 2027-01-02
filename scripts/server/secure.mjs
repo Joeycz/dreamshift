@@ -20,6 +20,17 @@ export function listenerName(what, proto, port) {
   return what === 'tailscaled' && proto === 'udp' && port === 41642 ? 'Dreamshift network (tailscaled)' : what;
 }
 
+/**
+ * A port Dreamshift itself opens to the internet, held by the program that belongs there: the network (Headscale and
+ * its node), connector sign-ins and published pages. `unit`: the systemd unit that holds it, since a program can give
+ * itself any name. Another one on the same port does not count, nor one on a port that is not set up. Pure.
+ */
+export function ownPort(p, { signinPort, pagesPort } = {}) {
+  const unit = { 'tcp/443': 'taskdesk-headscale', 'udp/3478': 'taskdesk-headscale', 'udp/41641': 'tailscaled', 'udp/41642': 'taskdesk-mesh' }[`${p.proto}/${p.port}`]
+    ?? (p.proto !== 'tcp' ? null : p.port === signinPort ? 'taskdesk' : p.port === pagesPort ? 'taskdesk-pages' : null);
+  return !!unit && p.unit === `${unit}.service`;
+}
+
 /** `ss -H -tulnp` → listening sockets {proto, addr, port, what?}. Pure. */
 export function parseSs(text) {
   const out = [];

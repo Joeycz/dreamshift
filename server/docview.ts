@@ -604,18 +604,18 @@ export function formatNumber(v: number, code: string | undefined, date1904 = fal
     const hour = d.getUTCHours();
     const hourOnly = /^\s*(hh?)\s*$/i.exec(bare);
     if (hourOnly) return pad(hour, hourOnly[1]!.length);
-    const amPm = /(\s*)AM\/PM/i.exec(bare);
+    const amPm = /(\s*)(AM\/PM|A\/P)/i.exec(bare);
     // A clock without hours ("mm:ss", built-in 45 and 47) starts at the minutes: 65 seconds is 01:05, not 00:01:05.
     const hasHour = /h/i.test(bare);
     const hours = !hasHour ? '' : amPm ? pad(hour % 12 || 12, /hh/i.test(bare) ? 2 : 1) : pad(hour);
     const minutes = hasHour ? (!amPm || /h[^a-z]*m/i.test(bare) ? `:${pad(d.getUTCMinutes())}` : '') : /m[^a-z]*s/i.test(bare) ? pad(d.getUTCMinutes(), /mm/i.test(bare) ? 2 : 1) : '';
     const seconds = /s/i.test(bare) ? `${hours || minutes ? ':' : ''}${pad(d.getUTCSeconds())}` : '';
     const fraction = fracDigits ? `.${pad(d.getUTCMilliseconds(), 3).slice(0, fracDigits)}` : '';
-    const period = amPm ? amPm[1] + (hour < 12 ? 'AM' : 'PM') : '';
+    const period = amPm ? amPm[1] + amPm[2]!.split('/')[hour < 12 ? 0 : 1]! : '';
     const time = hours + minutes + seconds + fraction + period;
     // A month or day by name, or a date without all its parts ("Jan-27", a calendar's "10"), shows as the format writes
     // it: the whole date would name a day the sheet does not. All in numbers it stays year-month-day, the same everywhere.
-    const dateOnly = bare.replace(/AM\/PM/gi, '').replace(/(h[^a-z]*)m{1,2}(?!m)/gi, '$1').replace(/m{1,2}(?!m)(?=[^a-z]*s)/gi, '');
+    const dateOnly = bare.replace(/AM\/PM|A\/P/gi, '').replace(/(h[^a-z]*)m{1,2}(?!m)/gi, '$1').replace(/m{1,2}(?!m)(?=[^a-z]*s)/gi, '');
     const whole = /y/i.test(dateOnly) && /m/i.test(dateOnly) && /d/i.test(dateOnly);
     if (/[ymd]/i.test(dateOnly) && (!whole || /mmm|ddd/i.test(dateOnly)) && !/[a-z]/i.test(dateOnly.replace(/[dhmsy]/gi, ''))) {
       const lang = dateLang(toks);
@@ -626,13 +626,13 @@ export function formatNumber(v: number, code: string | undefined, date1904 = fal
           .formatToParts(d)
           .find((x) => x.type === part)!.value;
       let last = '';
-      return pick.replace(/"([^"]*)"|\\(.)|\[[^\][]*\]|[_*].|AM\/PM|y+|m+|d+|h+|s+(?:\.0+)?/gi, (part: string, quoted: string | undefined, escaped: string | undefined, at: number) => {
+      return pick.replace(/"([^"]*)"|\\(.)|\[[^\][]*\]|[_*].|AM\/PM|A\/P|y+|m+|d+|h+|s+(?:\.0+)?/gi, (part: string, quoted: string | undefined, escaped: string | undefined, at: number) => {
         if (quoted !== undefined || escaped !== undefined) return quoted ?? escaped!;
         if (/^[[_*]/.test(part)) return '';
         const n = part.length;
         const before = last;
         last = part[0]!.toLowerCase();
-        if (last === 'a') return hour < 12 ? 'AM' : 'PM';
+        if (last === 'a') return part.split('/')[hour < 12 ? 0 : 1]!;
         if (last === 'y') return String(d.getUTCFullYear()).slice(n > 2 ? 0 : -2);
         if (last === 'h') return pad(amPm ? hour % 12 || 12 : hour, n);
         if (last === 's') return pad(d.getUTCSeconds(), 2) + fraction;

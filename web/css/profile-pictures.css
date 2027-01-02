@@ -3,8 +3,13 @@
 .avatar.pic { overflow: hidden; }
 .avatar.pic img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
 .srow:hover .srow-own { visibility: hidden; }
-.srow-own { width: 22px; margin-left: 4px; }
+.srow-own { width: 22px; justify-content: center; }
 .srow-own .avatar { vertical-align: 0; }
+/* Unread (web/unread.ts): a dot at the row's end like the Inbox's (.ib-udot), in the same column as the owner picture;
+   the title keeps its weight, so a medium title only ever means the open chat. The hover actions take its place. */
+.srow-unread { width: 22px; justify-content: center; }
+.srow-dot { flex: none; }
+.srow:hover .srow-dot { visibility: hidden; }
 .pp-now { display: inline-flex; margin-right: 4px; }
 .pp-now .avatar { vertical-align: 0; box-shadow: none; }
 .pp-now .pp-me { width: 28px; height: 28px; font-size: var(--fs-md, 15px); }

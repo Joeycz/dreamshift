@@ -853,6 +853,10 @@ export function slackConversations(hits) {
     const dm = h.channel.is_im || h.channel.is_mpim
     const key = slackKey(h)
     const c = out.get(key) ?? { ext: key, channel: h.channel, thread: thread ?? (dm ? null : h.ts), permalink: h.permalink, latest: h.ts }
+    if (h.subThread) {
+      c.subs ??= []
+      if (!c.subs.includes(h.subThread)) c.subs.push(h.subThread)
+    }
     if (Number(h.ts) >= Number(c.latest)) {
       c.latest = h.ts
       c.permalink = h.permalink
@@ -921,11 +925,11 @@ export async function syncSlack(src, c, { fetcher = fetch, now = Date.now() } = 
   const hits = []
   for (const h of slackHits(matches, me, from, known)) {
     const key = slackKey(h)
-    // The person's own reply in a DM's sub-thread refreshes the DM itself (it reads its sub-threads, below), so the
-    // DM shows the answer and counts as answered; it keeps the sub-thread too only when the Inbox already has it.
-    if (h.user === me && (h.channel.is_im || h.channel.is_mpim) && known.has(h.channel.id) && key !== h.channel.id) {
+    // A reply from either side in a known DM's sub-thread refreshes the DM itself (it reads its sub-threads, below),
+    // keeping the sub-thread too only when the Inbox already has it.
+    if ((h.channel.is_im || h.channel.is_mpim) && known.has(h.channel.id) && key !== h.channel.id) {
       if (known.has(key)) hits.push(h)
-      hits.push({ ...h, permalink: undefined })
+      hits.push({ ...h, permalink: undefined, subThread: threadTsOf(h) })
     } else hits.push(h)
   }
   let cursor = since
@@ -947,8 +951,12 @@ async function slackMessages(fetcher, token, cv) {
   if (cv.thread) return (await threadReplies(fetcher, token, cv.channel.id, cv.thread, SYNC_THREAD_MAX)).filter(shown)
   const r = await slackCall(fetcher, token, 'conversations.history', { channel: cv.channel.id, limit: 20 })
   const msgs = (r.messages ?? []).filter(shown)
-  for (const root of msgs.filter(m => Number(m.reply_count) > 0).sort((a, b) => Number(b.ts) - Number(a.ts)).slice(0, DM_THREADS))
-    for (const m of await threadReplies(fetcher, token, cv.channel.id, root.ts, SYNC_THREAD_MAX)) if (m.ts && m.ts !== root.ts && shown(m) && !msgs.some(x => x.ts === m.ts)) msgs.push(m)
+  const roots = new Set([
+    ...msgs.filter(m => Number(m.reply_count) > 0).sort((a, b) => Number(b.ts) - Number(a.ts)).slice(0, DM_THREADS).map(m => m.ts),
+    ...(cv.subs ?? []),
+  ])
+  for (const rootTs of roots)
+    for (const m of await threadReplies(fetcher, token, cv.channel.id, rootTs, SYNC_THREAD_MAX)) if (m.ts && shown(m) && !msgs.some(x => x.ts === m.ts)) msgs.push(m)
   return msgs
 }
 
@@ -1010,7 +1018,8 @@ export function slackThread(cv, msgs, me, names, teamUrl = '') {
   const people = [...new Set(messages.filter(m => !m.fromMe).map(m => m.from))].slice(0, 10)
   const ch = cv.channel
   const root = cv.thread ? msgs.find(m => m.ts === cv.thread) : null
-  const where = ch.is_im ? `${people[0] ?? 'DM'} (DM)` : ch.is_mpim ? 'Group DM' : `#${ch.name ?? ch.id}`
+  const dmPartner = people[0] ?? (ch.user ? names?.[ch.user] ?? ch.user : null)
+  const where = ch.is_im ? (dmPartner ? `${dmPartner} (DM)` : 'DM') : ch.is_mpim ? 'Group DM' : `#${ch.name ?? ch.id}`
   const subject = root ? `${where}: ${cutText(slackPlain(slackText(root.text, names).split('\n')[0]), 80)}` : where
   // Only apps wrote (Linear, Sentry, a CI bot): FYI, no session, like automatic mail.
   const others = msgs.filter(m => m.user !== me)
